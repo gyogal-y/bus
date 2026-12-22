@@ -47,6 +47,26 @@ def _extract_items(body: dict) -> list:
     return items if isinstance(items, list) else []
 
 
+def _resolve_station_name(
+    sttn_nm: str,
+    sgg_cd: str,
+    ctpv_cd: str,
+    sttn_id: str,
+    station_lookup: tuple[dict, dict, dict] | None,
+) -> str:
+    if sttn_nm:
+        return sttn_nm
+    if not station_lookup:
+        return ""
+    sgg_map, ctpv_map, id_map = station_lookup
+    return (
+        sgg_map.get((sgg_cd, sttn_id))
+        or ctpv_map.get((ctpv_cd, sttn_id))
+        or id_map.get(sttn_id)
+        or ""
+    )
+
+
 def fetch_page(
     url: str,
     service_key: str,
@@ -110,6 +130,7 @@ def fetch_annual_or_monthly(
     rte_id: str,
     month: int | None = None,
     divisor_days: int | None = None,
+    station_lookup: tuple[dict, dict, dict] | None = None,
     progress_callback=None,
 ):
     url = URLS[mode]
@@ -125,7 +146,8 @@ def fetch_annual_or_monthly(
     total_tasks = len(sgg_cd_list)
 
     for idx, sgg_cd in enumerate(sgg_cd_list, start=1):
-        ctpv_cd = str(sgg_cd)[:2]
+        sgg_cd = str(sgg_cd)
+        ctpv_cd = sgg_cd[:2]
         first_data = fetch_page(url, service_key, date_param_name, date_val, ctpv_cd, sgg_cd, rte_id, 1)
 
         if first_data is None:
@@ -153,7 +175,8 @@ def fetch_annual_or_monthly(
                     for item in items:
                         seq = int(item["sttn_seq"])
                         sttn_id = str(item["sttn_id"])
-                        sttn_nm = str(item.get("sttn_nm") or "").strip()
+                        raw_nm = str(item.get("sttn_nm") or "").strip()
+                        sttn_nm = _resolve_station_name(raw_nm, sgg_cd, ctpv_cd, sttn_id, station_lookup)
                         key = (seq, sttn_id)
 
                         if key not in agg_data:
@@ -221,6 +244,7 @@ def fetch_daily(
     rte_id: str,
     include_no_data: bool = False,
     extra_holidays: list[str] | None = None,
+    station_lookup: tuple[dict, dict, dict] | None = None,
     progress_callback=None,
 ):
     dates = generate_dates(start_date, end_date)
@@ -249,14 +273,15 @@ def fetch_daily(
     total_steps = len(dates) * len(sgg_cd_list)
     completed_steps = 0
 
-    def accumulate_items(items, day_type):
+    def accumulate_items(items, day_type, sgg_cd, ctpv_cd):
         if not items:
             return 0
         raw_items.extend(items)
         for item in items:
             seq = int(item["sttn_seq"])
             sttn_id = str(item["sttn_id"])
-            sttn_nm = str(item.get("sttn_nm") or "").strip()
+            raw_nm = str(item.get("sttn_nm") or "").strip()
+            sttn_nm = _resolve_station_name(raw_nm, sgg_cd, ctpv_cd, sttn_id, station_lookup)
             ride = int(item["ride_nope"])
             goff = int(item["goff_nope"])
 
@@ -283,7 +308,8 @@ def fetch_daily(
         has_data = False
 
         for sgg_cd in sgg_cd_list:
-            ctpv_cd = str(sgg_cd)[:2]
+            sgg_cd = str(sgg_cd)
+            ctpv_cd = sgg_cd[:2]
             first_data = fetch_page(
                 URLS["daily"], service_key, "opr_ymd", opr_ymd, ctpv_cd, sgg_cd, rte_id, 1
             )
@@ -296,7 +322,7 @@ def fetch_daily(
                 num_of_rows = int(body.get("numOfRows", NUM_OF_ROWS) or NUM_OF_ROWS)
 
                 if total_count > 0:
-                    if accumulate_items(_extract_items(body), day_type) > 0:
+                    if accumulate_items(_extract_items(body), day_type, sgg_cd, ctpv_cd) > 0:
                         has_data = True
 
                     total_pages = math.ceil(total_count / num_of_rows)
@@ -307,7 +333,7 @@ def fetch_daily(
                         if page_data is None:
                             failed_requests.append((opr_ymd, sgg_cd, page_no))
                             continue
-                        if accumulate_items(_extract_items(page_data.get("Response", {}).get("body", {})), day_type) > 0:
+                        if accumulate_items(_extract_items(page_data.get("Response", {}).get("body", {})), day_type, sgg_cd, ctpv_cd) > 0:
                             has_data = True
 
             completed_steps += 1

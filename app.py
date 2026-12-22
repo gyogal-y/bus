@@ -231,8 +231,8 @@ if not route_df.empty:
         keyword = st.text_input("노선번호 / 노선명").strip()
         if keyword:
             mask = (
-                route_df["노선번호"].str.contains(keyword, case=False, na=False)
-                | route_df["노선명"].str.contains(keyword, case=False, na=False)
+                route_df["노선번호"].str.contains(keyword, case=False, na=False, regex=False)
+                | route_df["노선명"].str.contains(keyword, case=False, na=False, regex=False)
             )
             matched = route_df[mask].head(200).reset_index(drop=True)
             event = st.dataframe(

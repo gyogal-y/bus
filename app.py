@@ -95,10 +95,11 @@ if run_btn:
         valid_daily = 1 <= day_span <= MAX_DAILY_RANGE
 
     if service_key.strip() and rte_id and sgg_cd_list and valid_daily:
-        progress_bar = st.progress(0)
+        progress_bar = st.progress(0.0, text="0%")
 
-        def on_progress(cur, total, _msg):
-            progress_bar.progress(min(cur / max(total, 1), 1.0))
+        def on_progress(cur, total):
+            ratio = min(cur / max(total, 1), 1.0)
+            progress_bar.progress(ratio, text=f"{cur} / {total} ({int(ratio * 100)}%)")
 
         if mode in ("annual", "monthly"):
             df, raw_df, meta = fetch_annual_or_monthly(
@@ -128,7 +129,7 @@ if run_btn:
             )
             file_tag = f"{rte_id}_{start_str}_{end_str}"
 
-        progress_bar.progress(1.0)
+        progress_bar.progress(1.0, text="100%")
         st.session_state["result"] = {
             "df": df,
             "raw_df": raw_df,

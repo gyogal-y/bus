@@ -1,4 +1,5 @@
 import io
+import os
 import re
 from datetime import date, timedelta
 
@@ -13,6 +14,24 @@ from api_client import (
 )
 
 st.set_page_config(layout="wide")
+
+
+@st.cache_data
+def load_station_lookup(path: str = "station.csv.gz"):
+    if not os.path.exists(path):
+        return None
+    df = pd.read_csv(path, dtype=str).fillna("")
+    sgg_map = dict(zip(zip(df["sgg_cd"], df["sttn_id"]), df["sttn_nm"]))
+    ctpv_map = dict(zip(zip(df["ctpv_cd"], df["sttn_id"]), df["sttn_nm"]))
+    id_map = dict(zip(df["sttn_id"], df["sttn_nm"]))
+    return sgg_map, ctpv_map, id_map
+
+
+@st.cache_data
+def load_route_df(path: str = "route.csv.gz") -> pd.DataFrame:
+    if not os.path.exists(path):
+        return pd.DataFrame()
+    return pd.read_csv(path, dtype=str).fillna("")
 
 
 def parse_codes(raw_text: str) -> list[str]:
@@ -30,13 +49,43 @@ def to_excel_bytes(df: pd.DataFrame, raw_df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
+station_lookup = load_station_lookup()
+route_df = load_route_df()
+
+if "rte_id_input" not in st.session_state:
+    st.session_state["rte_id_input"] = ""
+
+if not route_df.empty:
+    with st.expander("노선 코드 검색", expanded=False):
+        keyword = st.text_input("노선번호 / 노선명").strip()
+        if keyword:
+            mask = (
+                route_df["노선번호"].str.contains(keyword, case=False, na=False)
+                | route_df["노선명"].str.contains(keyword, case=False, na=False)
+            )
+            matched = route_df[mask].head(200)
+            st.dataframe(matched, use_container_width=True, hide_index=True)
+
+            if not matched.empty:
+                options = [
+                    f"{r['노선아이디']} | {r['노선번호']} ({r['교통수단 상세구분명']}) | {r['기점 정류장 명']} - {r['종점 정류장 명']}"
+                    for _, r in matched.iterrows()
+                ]
+                col_sel, col_btn = st.columns([5, 1])
+                with col_sel:
+                    selected = st.selectbox("선택", options, label_visibility="collapsed")
+                with col_btn:
+                    if st.button("적용", use_container_width=True):
+                        st.session_state["rte_id_input"] = selected.split(" | ")[0]
+                        st.rerun()
+
 with st.sidebar:
     service_key = st.text_input("API 키", type="password")
 
     mode_label = st.radio("조회 유형", ["일별", "월별", "연도별"], horizontal=True)
     mode = {"일별": "daily", "월별": "monthly", "연도별": "annual"}[mode_label]
 
-    rte_id = st.text_input("노선 코드").strip()
+    rte_id = st.text_input("노선 코드", key="rte_id_input").strip()
     sgg_raw = st.text_area("지역 코드", height=100)
 
     year = month = divisor_days = None
@@ -110,6 +159,7 @@ if run_btn:
                 sgg_cd_list=sgg_cd_list,
                 rte_id=rte_id,
                 divisor_days=divisor_days,
+                station_lookup=station_lookup,
                 progress_callback=on_progress,
             )
             file_tag = f"{rte_id}_{meta['date_val']}"
@@ -125,6 +175,7 @@ if run_btn:
                 rte_id=rte_id,
                 include_no_data=include_no_data,
                 extra_holidays=extra_holidays,
+                station_lookup=station_lookup,
                 progress_callback=on_progress,
             )
             file_tag = f"{rte_id}_{start_str}_{end_str}"

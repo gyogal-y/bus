@@ -83,7 +83,7 @@ with st.sidebar:
             end_dt = st.date_input("종료일", value=today - timedelta(days=1))
 
         include_no_data = st.checkbox("데이터 없는 날짜 포함", value=False)
-        extra_holidays_raw = st.text_input("추가 공휴일")
+        extra_holidays_raw = st.text_input("공휴일 추가")
 
     run_btn = st.button("조회", type="primary", use_container_width=True)
 

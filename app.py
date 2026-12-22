@@ -214,6 +214,30 @@ def open_region_dialog():
             render_region_groups(PAST_REGIONS, "past")
 
 
+@st.dialog("노선코드 조회", width="large")
+def open_route_dialog(route_df: pd.DataFrame):
+    keyword = st.text_input("노선번호 / 노선명", key="dialog_route_search").strip()
+    if keyword:
+        mask = (
+            route_df["노선번호"].str.contains(keyword, case=False, na=False, regex=False)
+            | route_df["노선명"].str.contains(keyword, case=False, na=False, regex=False)
+        )
+        matched = route_df[mask].head(200).reset_index(drop=True)
+        event = st.dataframe(
+            matched,
+            use_container_width=True,
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key=f"dialog_route_table_{keyword}",
+        )
+        selected_rows = event.selection.rows
+        if selected_rows and selected_rows[0] < len(matched):
+            picked_id = str(matched.iloc[selected_rows[0]]["노선아이디"]).strip()
+            st.session_state["pending_rte_id"] = picked_id
+            st.rerun()
+
+
 station_lookup = load_station_lookup()
 route_df = load_route_df()
 
@@ -225,30 +249,6 @@ if "pending_rte_id" in st.session_state:
     st.session_state["rte_id_input"] = st.session_state.pop("pending_rte_id")
 if "pending_sgg_raw" in st.session_state:
     st.session_state["sgg_raw_input"] = st.session_state.pop("pending_sgg_raw")
-
-if not route_df.empty:
-    with st.expander("노선 코드 검색", expanded=False):
-        keyword = st.text_input("노선번호 / 노선명").strip()
-        if keyword:
-            mask = (
-                route_df["노선번호"].str.contains(keyword, case=False, na=False, regex=False)
-                | route_df["노선명"].str.contains(keyword, case=False, na=False, regex=False)
-            )
-            matched = route_df[mask].head(200).reset_index(drop=True)
-            event = st.dataframe(
-                matched,
-                use_container_width=True,
-                hide_index=True,
-                on_select="rerun",
-                selection_mode="single-row",
-                key=f"route_search_table_{keyword}",
-            )
-            selected_rows = event.selection.rows
-            if selected_rows and selected_rows[0] < len(matched):
-                picked_id = str(matched.iloc[selected_rows[0]]["노선아이디"]).strip()
-                if st.session_state.get("rte_id_input") != picked_id:
-                    st.session_state["pending_rte_id"] = picked_id
-                    st.rerun()
 
 with st.sidebar:
     traffic_placeholder = st.empty()
@@ -269,7 +269,14 @@ with st.sidebar:
     mode_label = st.radio("조회 유형", ["일별", "월별", "연도별"], horizontal=True)
     mode = {"일별": "daily", "월별": "monthly", "연도별": "annual"}[mode_label]
 
-    rte_id = st.text_input("노선 코드", key="rte_id_input").strip()
+    col_rte_lbl, col_rte_btn = st.columns([1, 1.2], vertical_alignment="bottom")
+    with col_rte_lbl:
+        st.markdown("노선 코드")
+    with col_rte_btn:
+        if st.button("노선코드 조회", use_container_width=True, disabled=route_df.empty):
+            open_route_dialog(route_df)
+
+    rte_id = st.text_input("노선 코드", key="rte_id_input", label_visibility="collapsed").strip()
 
     col_reg_lbl, col_reg_btn = st.columns([1, 1.2], vertical_alignment="bottom")
     with col_reg_lbl:
@@ -411,7 +418,7 @@ if run_btn:
 
 if "result" in st.session_state:
     res = st.session_state["result"]
-    res_mode = res["mode"]
+    res_mode = res.get("mode", mode)
     df = res["df"]
     raw_df = res["raw_df"]
 

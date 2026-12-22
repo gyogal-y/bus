@@ -16,9 +16,14 @@ URLS = {
 
 NUM_OF_ROWS = 1000
 MAX_DAILY_RANGE = 31
+DAILY_TRAFFIC_LIMIT = 1000
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 }
+
+
+class TrafficExceededError(Exception):
+    pass
 
 
 def normalize_service_key(service_key: str) -> str:
@@ -59,11 +64,24 @@ def _resolve_station_name(
     if not station_lookup:
         return ""
     sgg_map, ctpv_map, id_map = station_lookup
+    raw_id = str(sttn_id).strip()
+    norm_id = raw_id.lstrip("0") or "0"
+    for candidate in (raw_id, norm_id):
+        found = (
+            sgg_map.get((sgg_cd, candidate))
+            or ctpv_map.get((ctpv_cd, candidate))
+            or id_map.get(candidate)
+        )
+        if found:
+            return found
+    return ""
+
+
+def _is_traffic_exceeded_text(text: str) -> bool:
+    upper = text.upper()
     return (
-        sgg_map.get((sgg_cd, sttn_id))
-        or ctpv_map.get((ctpv_cd, sttn_id))
-        or id_map.get(sttn_id)
-        or ""
+        "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS" in upper
+        or ("TRAFFIC" in upper and "EXCEED" in upper)
     )
 
 
@@ -77,6 +95,7 @@ def fetch_page(
     rte_id: str,
     page_no: int,
     max_retries: int = 5,
+    on_api_call=None,
 ):
     params = {
         "serviceKey": normalize_service_key(service_key),
@@ -90,8 +109,12 @@ def fetch_page(
     }
 
     for attempt in range(1, max_retries + 1):
+        if on_api_call:
+            on_api_call()
         try:
             response = requests.get(url, params=params, headers=HEADERS, timeout=30)
+            if response.status_code == 429 or _is_traffic_exceeded_text(response.text):
+                raise TrafficExceededError()
             response.raise_for_status()
             data = response.json()
 
@@ -100,21 +123,27 @@ def fetch_page(
                 if isinstance(error_info, dict):
                     err_code = str(error_info.get("code", ""))
                     err_msg = str(error_info.get("message", "")).upper()
+                    if err_code == "22" or "LIMITED_NUMBER_OF_SERVICE_REQUESTS" in err_msg:
+                        raise TrafficExceededError()
                     if err_code == "50" or "NO_DATA" in err_msg or "NODATA" in err_msg:
                         return {"Response": {"body": {"totalCount": 0}}}
 
                 root = data.get("Response") or data.get("response")
                 if isinstance(root, dict):
-                    body = root.get("body")
-                    if isinstance(body, dict):
-                        return {"Response": {"body": body}}
                     header = root.get("header") if isinstance(root.get("header"), dict) else {}
                     result_code = str(header.get("resultCode", ""))
                     result_msg = str(header.get("resultMsg", "")).upper()
+                    if result_code == "22" or "LIMITED_NUMBER_OF_SERVICE_REQUESTS" in result_msg:
+                        raise TrafficExceededError()
+                    body = root.get("body")
+                    if isinstance(body, dict):
+                        return {"Response": {"body": body}}
                     if result_code in ("00", "03") or "NODATA" in result_msg or "NO_DATA" in result_msg:
                         return {"Response": {"body": {"totalCount": 0}}}
 
             raise ValueError(f"Unexpected response: {str(data)[:200]}")
+        except TrafficExceededError:
+            raise
         except (requests.exceptions.RequestException, ValueError):
             if attempt < max_retries:
                 time.sleep(2 * attempt)
@@ -132,6 +161,7 @@ def fetch_annual_or_monthly(
     divisor_days: int | None = None,
     station_lookup: tuple[dict, dict, dict] | None = None,
     progress_callback=None,
+    on_api_call=None,
 ):
     url = URLS[mode]
     date_param_name = "opr_yr" if mode == "annual" else "opr_ym"
@@ -148,7 +178,10 @@ def fetch_annual_or_monthly(
     for idx, sgg_cd in enumerate(sgg_cd_list, start=1):
         sgg_cd = str(sgg_cd)
         ctpv_cd = sgg_cd[:2]
-        first_data = fetch_page(url, service_key, date_param_name, date_val, ctpv_cd, sgg_cd, rte_id, 1)
+        first_data = fetch_page(
+            url, service_key, date_param_name, date_val, ctpv_cd, sgg_cd, rte_id, 1,
+            on_api_call=on_api_call,
+        )
 
         if first_data is None:
             failed_requests.append((date_val, sgg_cd, 1))
@@ -163,7 +196,8 @@ def fetch_annual_or_monthly(
 
                 for page_no in range(2, total_pages + 1):
                     page_data = fetch_page(
-                        url, service_key, date_param_name, date_val, ctpv_cd, sgg_cd, rte_id, page_no
+                        url, service_key, date_param_name, date_val, ctpv_cd, sgg_cd, rte_id, page_no,
+                        on_api_call=on_api_call,
                     )
                     if page_data is None:
                         failed_requests.append((date_val, sgg_cd, page_no))
@@ -246,6 +280,7 @@ def fetch_daily(
     extra_holidays: list[str] | None = None,
     station_lookup: tuple[dict, dict, dict] | None = None,
     progress_callback=None,
+    on_api_call=None,
 ):
     dates = generate_dates(start_date, end_date)
     years = {int(d[:4]) for d in dates}
@@ -311,7 +346,8 @@ def fetch_daily(
             sgg_cd = str(sgg_cd)
             ctpv_cd = sgg_cd[:2]
             first_data = fetch_page(
-                URLS["daily"], service_key, "opr_ymd", opr_ymd, ctpv_cd, sgg_cd, rte_id, 1
+                URLS["daily"], service_key, "opr_ymd", opr_ymd, ctpv_cd, sgg_cd, rte_id, 1,
+                on_api_call=on_api_call,
             )
 
             if first_data is None:
@@ -328,7 +364,8 @@ def fetch_daily(
                     total_pages = math.ceil(total_count / num_of_rows)
                     for page_no in range(2, total_pages + 1):
                         page_data = fetch_page(
-                            URLS["daily"], service_key, "opr_ymd", opr_ymd, ctpv_cd, sgg_cd, rte_id, page_no
+                            URLS["daily"], service_key, "opr_ymd", opr_ymd, ctpv_cd, sgg_cd, rte_id, page_no,
+                            on_api_call=on_api_call,
                         )
                         if page_data is None:
                             failed_requests.append((opr_ymd, sgg_cd, page_no))

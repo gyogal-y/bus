@@ -22,9 +22,13 @@ def load_station_lookup(path: str = "station.csv.gz"):
     if not os.path.exists(path):
         return None
     df = pd.read_csv(path, dtype=str).fillna("")
-    sgg_map = dict(zip(zip(df["sgg_cd"], df["sttn_id"]), df["sttn_nm"]))
-    ctpv_map = dict(zip(zip(df["ctpv_cd"], df["sttn_id"]), df["sttn_nm"]))
-    id_map = dict(zip(df["sttn_id"], df["sttn_nm"]))
+    sgg_col = df["sgg_cd"].str.strip()
+    ctpv_col = df["ctpv_cd"].str.strip()
+    id_col = df["sttn_id"].str.strip().str.lstrip("0").replace("", "0")
+    nm_col = df["sttn_nm"].str.strip()
+    sgg_map = dict(zip(zip(sgg_col, id_col), nm_col))
+    ctpv_map = dict(zip(zip(ctpv_col, id_col), nm_col))
+    id_map = dict(zip(id_col, nm_col))
     return sgg_map, ctpv_map, id_map
 
 
@@ -50,52 +54,81 @@ def to_excel_bytes(df: pd.DataFrame, raw_df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
-def toggle_region_code(code: str):
-    current = parse_codes(st.session_state.get("sgg_raw_input", ""))
-    if code in current:
-        current.remove(code)
+def _toggle_dialog_code(code: str):
+    codes = list(st.session_state.get("dialog_codes", []))
+    if code in codes:
+        codes.remove(code)
     else:
-        current.append(code)
-    st.session_state["sgg_raw_input"] = " ".join(current)
+        codes.append(code)
+    st.session_state["dialog_codes"] = codes
 
 
 def render_region_groups(region_dict: dict, prefix: str):
-    selected_set = set(parse_codes(st.session_state.get("sgg_raw_input", "")))
+    selected_set = set(st.session_state.get("dialog_codes", []))
     for sido, districts in region_dict.items():
         with st.expander(sido, expanded=False):
             items = list(districts.items())
             cols = st.columns(4)
             for idx, (name, code) in enumerate(items):
                 is_selected = code in selected_set
-                cols[idx % 4].button(
+                if cols[idx % 4].button(
                     f"{name} ({code})",
                     key=f"reg_{prefix}_{sido}_{code}",
                     type="primary" if is_selected else "secondary",
                     use_container_width=True,
-                    on_click=toggle_region_code,
-                    args=(code,),
-                )
+                ):
+                    _toggle_dialog_code(code)
+                    st.rerun(scope="fragment")
+
+
+def render_region_search(query: str):
+    selected_set = set(st.session_state.get("dialog_codes", []))
+    matches = []
+    for group_label, region_dict in (("현행", CURRENT_REGIONS), ("과거", PAST_REGIONS)):
+        for sido, districts in region_dict.items():
+            for name, code in districts.items():
+                if query in sido or query in name or query in code:
+                    matches.append((group_label, sido, name, code))
+
+    if matches:
+        cols = st.columns(3)
+        for idx, (group_label, sido, name, code) in enumerate(matches[:60]):
+            is_selected = code in selected_set
+            label = f"[{group_label}] {sido} ({code})" if name == sido else f"[{group_label}] {sido} {name} ({code})"
+            if cols[idx % 3].button(
+                label,
+                key=f"search_{group_label}_{sido}_{code}",
+                type="primary" if is_selected else "secondary",
+                use_container_width=True,
+            ):
+                _toggle_dialog_code(code)
+                st.rerun(scope="fragment")
 
 
 @st.dialog("지역코드 목록", width="large")
 def open_region_dialog():
-    current_val = st.session_state.get("sgg_raw_input", "")
-    col_val, col_clear, col_done = st.columns([6, 1, 1])
+    current_val = " ".join(st.session_state.get("dialog_codes", []))
+    col_val, col_clear, col_apply = st.columns([6, 1, 1])
     with col_val:
         st.code(current_val if current_val else " ")
     with col_clear:
         if st.button("초기화", use_container_width=True):
-            st.session_state["sgg_raw_input"] = ""
+            st.session_state["dialog_codes"] = []
             st.rerun(scope="fragment")
-    with col_done:
-        if st.button("닫기", type="primary", use_container_width=True):
+    with col_apply:
+        if st.button("적용", type="primary", use_container_width=True):
+            st.session_state["pending_sgg_raw"] = current_val
             st.rerun()
 
-    tab_curr, tab_past = st.tabs(["현행 행정구역", "과거 행정구역"])
-    with tab_curr:
-        render_region_groups(CURRENT_REGIONS, "curr")
-    with tab_past:
-        render_region_groups(PAST_REGIONS, "past")
+    query = st.text_input("시군구 검색", key="dialog_region_search").strip()
+    if query:
+        render_region_search(query)
+    else:
+        tab_curr, tab_past = st.tabs(["현행 행정구역", "과거 행정구역"])
+        with tab_curr:
+            render_region_groups(CURRENT_REGIONS, "curr")
+        with tab_past:
+            render_region_groups(PAST_REGIONS, "past")
 
 
 station_lookup = load_station_lookup()
@@ -105,6 +138,8 @@ if "rte_id_input" not in st.session_state:
     st.session_state["rte_id_input"] = ""
 if "sgg_raw_input" not in st.session_state:
     st.session_state["sgg_raw_input"] = ""
+if "pending_sgg_raw" in st.session_state:
+    st.session_state["sgg_raw_input"] = st.session_state.pop("pending_sgg_raw")
 
 if not route_df.empty:
     with st.expander("노선 코드 검색", expanded=False):
@@ -144,6 +179,7 @@ with st.sidebar:
         st.markdown("지역 코드")
     with col_reg_btn:
         if st.button("지역코드 목록", use_container_width=True):
+            st.session_state["dialog_codes"] = parse_codes(st.session_state.get("sgg_raw_input", ""))
             open_region_dialog()
 
     sgg_raw = st.text_area(
@@ -197,7 +233,7 @@ with st.sidebar:
             end_dt = st.date_input("종료일", value=today - timedelta(days=1))
 
         include_no_data = st.checkbox("데이터 없는 날짜 포함", value=False)
-        extra_holidays_raw = st.text_input("공휴일 추가")
+        extra_holidays_raw = st.text_input("추가 공휴일")
 
     run_btn = st.button("조회", type="primary", use_container_width=True)
 

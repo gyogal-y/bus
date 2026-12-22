@@ -1,8 +1,6 @@
 import calendar
 import math
 import time
-import threading
-import concurrent.futures
 from datetime import datetime, timedelta
 from urllib.parse import unquote
 
@@ -24,17 +22,15 @@ HEADERS = {
 
 
 def normalize_service_key(service_key: str) -> str:
-    """Encoding/Decoding 키 혼용으로 인한 이중 인코딩 오류를 방지합니다."""
     return unquote(service_key.strip())
 
 
 def get_default_days(mode: str, year: int, month: int | None = None) -> int:
-    """연도별(365/366일) 또는 월별(28~31일) 기본 전체 날짜수를 반환합니다."""
     if mode == "annual":
         return 366 if calendar.isleap(year) else 365
     if mode == "monthly" and month is not None:
         return calendar.monthrange(year, month)[1]
-    raise ValueError("올바른 조회 유형과 연/월을 입력하세요.")
+    raise ValueError("Invalid mode or date.")
 
 
 def _safe_avg(total: int, days: int) -> float:
@@ -61,7 +57,6 @@ def fetch_page(
     rte_id: str,
     page_no: int,
     max_retries: int = 5,
-    request_lock: threading.Lock | None = None,
 ):
     params = {
         "serviceKey": normalize_service_key(service_key),
@@ -76,9 +71,6 @@ def fetch_page(
 
     for attempt in range(1, max_retries + 1):
         try:
-            if request_lock is not None:
-                with request_lock:
-                    time.sleep(0.15)
             response = requests.get(url, params=params, headers=HEADERS, timeout=30)
             response.raise_for_status()
             data = response.json()
@@ -102,7 +94,7 @@ def fetch_page(
                     if result_code in ("00", "03") or "NODATA" in result_msg or "NO_DATA" in result_msg:
                         return {"Response": {"body": {"totalCount": 0}}}
 
-            raise ValueError(f"비정상 응답 구조: {str(data)[:200]}")
+            raise ValueError(f"Unexpected response: {str(data)[:200]}")
         except (requests.exceptions.RequestException, ValueError):
             if attempt < max_retries:
                 time.sleep(2 * attempt)
@@ -120,7 +112,6 @@ def fetch_annual_or_monthly(
     divisor_days: int | None = None,
     progress_callback=None,
 ):
-    """단일 연도 또는 단일 월의 승하차 인원과 일평균을 집계합니다."""
     url = URLS[mode]
     date_param_name = "opr_yr" if mode == "annual" else "opr_ym"
     date_val = str(year) if mode == "annual" else f"{int(year)}{int(month):02d}"
@@ -174,7 +165,7 @@ def fetch_annual_or_monthly(
                         agg_data[key]["goff"] += int(item["goff_nope"])
 
         if progress_callback:
-            progress_callback(idx, total_tasks, f"[{date_val} | 시군구 {sgg_cd}] 조회 중 ({idx}/{total_tasks})")
+            progress_callback(idx, total_tasks)
 
     rows = []
     for seq, sttn_id in sorted(agg_data.keys(), key=lambda x: (x[0], x[1])):
@@ -215,10 +206,10 @@ def generate_dates(start_date: str, end_date: str) -> list[str]:
     start_dt = datetime.strptime(start_date, "%Y%m%d")
     end_dt = datetime.strptime(end_date, "%Y%m%d")
     if start_dt > end_dt:
-        raise ValueError("시작일이 종료일보다 늦을 수 없습니다.")
+        raise ValueError("Start date cannot be after end date.")
     day_span = (end_dt - start_dt).days + 1
     if day_span > MAX_DAILY_RANGE:
-        raise ValueError(f"일별 조회는 최대 {MAX_DAILY_RANGE}일까지만 가능합니다. (현재 선택: {day_span}일)")
+        raise ValueError(f"Max {MAX_DAILY_RANGE} days allowed.")
     return [(start_dt + timedelta(days=i)).strftime("%Y%m%d") for i in range(day_span)]
 
 
@@ -230,10 +221,8 @@ def fetch_daily(
     rte_id: str,
     include_no_data: bool = False,
     extra_holidays: list[str] | None = None,
-    max_workers: int = 8,
     progress_callback=None,
 ):
-    """최대 31일 기간의 일별 승하차 인원을 조회해 전체/평일/토/공 일평균을 산출합니다."""
     dates = generate_dates(start_date, end_date)
     years = {int(d[:4]) for d in dates}
     kr_holidays = holidays.KR(years=years)
@@ -257,8 +246,6 @@ def fetch_daily(
     failed_requests = []
     valid_dates = set()
 
-    request_lock = threading.Lock()
-    data_lock = threading.Lock()
     total_steps = len(dates) * len(sgg_cd_list)
     completed_steps = 0
 
@@ -291,66 +278,44 @@ def fetch_daily(
             agg_data[key][day_type]["goff"] += goff
         return len(items)
 
-    def process_single_date(opr_ymd):
-        nonlocal completed_steps
+    for opr_ymd in dates:
         day_type = date_type_map[opr_ymd]
         has_data = False
 
         for sgg_cd in sgg_cd_list:
             ctpv_cd = str(sgg_cd)[:2]
             first_data = fetch_page(
-                URLS["daily"], service_key, "opr_ymd", opr_ymd, ctpv_cd, sgg_cd, rte_id, 1,
-                request_lock=request_lock,
+                URLS["daily"], service_key, "opr_ymd", opr_ymd, ctpv_cd, sgg_cd, rte_id, 1
             )
 
             if first_data is None:
-                with data_lock:
-                    failed_requests.append((opr_ymd, sgg_cd, 1))
-                    completed_steps += 1
-                    cur = completed_steps
-                if progress_callback:
-                    progress_callback(cur, total_steps, f"[{opr_ymd} | 시군구 {sgg_cd}] 조회 중 ({cur}/{total_steps})")
-                continue
+                failed_requests.append((opr_ymd, sgg_cd, 1))
+            else:
+                body = first_data.get("Response", {}).get("body", {})
+                total_count = int(body.get("totalCount", 0) or 0)
+                num_of_rows = int(body.get("numOfRows", NUM_OF_ROWS) or NUM_OF_ROWS)
 
-            body = first_data.get("Response", {}).get("body", {})
-            total_count = int(body.get("totalCount", 0) or 0)
-            num_of_rows = int(body.get("numOfRows", NUM_OF_ROWS) or NUM_OF_ROWS)
-
-            if total_count > 0:
-                first_items = _extract_items(body)
-                with data_lock:
-                    if accumulate_items(first_items, day_type) > 0:
+                if total_count > 0:
+                    if accumulate_items(_extract_items(body), day_type) > 0:
                         has_data = True
 
-                total_pages = math.ceil(total_count / num_of_rows)
-                for page_no in range(2, total_pages + 1):
-                    page_data = fetch_page(
-                        URLS["daily"], service_key, "opr_ymd", opr_ymd, ctpv_cd, sgg_cd, rte_id, page_no,
-                        request_lock=request_lock,
-                    )
-                    if page_data is None:
-                        with data_lock:
+                    total_pages = math.ceil(total_count / num_of_rows)
+                    for page_no in range(2, total_pages + 1):
+                        page_data = fetch_page(
+                            URLS["daily"], service_key, "opr_ymd", opr_ymd, ctpv_cd, sgg_cd, rte_id, page_no
+                        )
+                        if page_data is None:
                             failed_requests.append((opr_ymd, sgg_cd, page_no))
-                        continue
-                    page_items = _extract_items(page_data.get("Response", {}).get("body", {}))
-                    with data_lock:
-                        if accumulate_items(page_items, day_type) > 0:
+                            continue
+                        if accumulate_items(_extract_items(page_data.get("Response", {}).get("body", {})), day_type) > 0:
                             has_data = True
 
-            with data_lock:
-                completed_steps += 1
-                cur = completed_steps
+            completed_steps += 1
             if progress_callback:
-                progress_callback(cur, total_steps, f"[{opr_ymd} | 시군구 {sgg_cd}] 조회 중 ({cur}/{total_steps})")
+                progress_callback(completed_steps, total_steps)
 
         if has_data:
-            with data_lock:
-                valid_dates.add(opr_ymd)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [executor.submit(process_single_date, d) for d in dates]
-        for future in concurrent.futures.as_completed(futures):
-            future.result()
+            valid_dates.add(opr_ymd)
 
     if include_no_data:
         calc_day_counts = day_counts

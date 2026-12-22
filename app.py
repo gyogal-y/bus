@@ -12,6 +12,7 @@ from api_client import (
     fetch_daily,
     get_default_days,
 )
+from region import CURRENT_REGIONS, PAST_REGIONS
 
 st.set_page_config(layout="wide")
 
@@ -49,11 +50,61 @@ def to_excel_bytes(df: pd.DataFrame, raw_df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
+def toggle_region_code(code: str):
+    current = parse_codes(st.session_state.get("sgg_raw_input", ""))
+    if code in current:
+        current.remove(code)
+    else:
+        current.append(code)
+    st.session_state["sgg_raw_input"] = " ".join(current)
+
+
+def render_region_groups(region_dict: dict, prefix: str):
+    selected_set = set(parse_codes(st.session_state.get("sgg_raw_input", "")))
+    for sido, districts in region_dict.items():
+        with st.expander(sido, expanded=False):
+            items = list(districts.items())
+            cols = st.columns(4)
+            for idx, (name, code) in enumerate(items):
+                is_selected = code in selected_set
+                cols[idx % 4].button(
+                    f"{name} ({code})",
+                    key=f"reg_{prefix}_{sido}_{code}",
+                    type="primary" if is_selected else "secondary",
+                    use_container_width=True,
+                    on_click=toggle_region_code,
+                    args=(code,),
+                )
+
+
+@st.dialog("지역코드 목록", width="large")
+def open_region_dialog():
+    current_val = st.session_state.get("sgg_raw_input", "")
+    col_val, col_clear, col_done = st.columns([6, 1, 1])
+    with col_val:
+        st.code(current_val if current_val else " ")
+    with col_clear:
+        if st.button("초기화", use_container_width=True):
+            st.session_state["sgg_raw_input"] = ""
+            st.rerun(scope="fragment")
+    with col_done:
+        if st.button("닫기", type="primary", use_container_width=True):
+            st.rerun()
+
+    tab_curr, tab_past = st.tabs(["현행 행정구역", "과거 행정구역"])
+    with tab_curr:
+        render_region_groups(CURRENT_REGIONS, "curr")
+    with tab_past:
+        render_region_groups(PAST_REGIONS, "past")
+
+
 station_lookup = load_station_lookup()
 route_df = load_route_df()
 
 if "rte_id_input" not in st.session_state:
     st.session_state["rte_id_input"] = ""
+if "sgg_raw_input" not in st.session_state:
+    st.session_state["sgg_raw_input"] = ""
 
 if not route_df.empty:
     with st.expander("노선 코드 검색", expanded=False):
@@ -63,21 +114,22 @@ if not route_df.empty:
                 route_df["노선번호"].str.contains(keyword, case=False, na=False)
                 | route_df["노선명"].str.contains(keyword, case=False, na=False)
             )
-            matched = route_df[mask].head(200)
-            st.dataframe(matched, use_container_width=True, hide_index=True)
-
-            if not matched.empty:
-                options = [
-                    f"{r['노선아이디']} | {r['노선번호']} ({r['교통수단 상세구분명']}) | {r['기점 정류장 명']} - {r['종점 정류장 명']}"
-                    for _, r in matched.iterrows()
-                ]
-                col_sel, col_btn = st.columns([5, 1])
-                with col_sel:
-                    selected = st.selectbox("선택", options, label_visibility="collapsed")
-                with col_btn:
-                    if st.button("적용", use_container_width=True):
-                        st.session_state["rte_id_input"] = selected.split(" | ")[0]
-                        st.rerun()
+            matched = route_df[mask].head(200).reset_index(drop=True)
+            event = st.dataframe(
+                matched,
+                use_container_width=True,
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="single-row",
+                key="route_search_table",
+            )
+            selected_rows = event.selection.rows
+            if selected_rows:
+                picked_id = matched.iloc[selected_rows[0]]["노선아이디"]
+                if st.session_state.get("last_picked_rte_id") != picked_id:
+                    st.session_state["last_picked_rte_id"] = picked_id
+                    st.session_state["rte_id_input"] = picked_id
+                    st.rerun()
 
 with st.sidebar:
     service_key = st.text_input("API 키", type="password")
@@ -86,7 +138,20 @@ with st.sidebar:
     mode = {"일별": "daily", "월별": "monthly", "연도별": "annual"}[mode_label]
 
     rte_id = st.text_input("노선 코드", key="rte_id_input").strip()
-    sgg_raw = st.text_area("지역 코드", height=100)
+
+    col_reg_lbl, col_reg_btn = st.columns([1, 1.2], vertical_alignment="bottom")
+    with col_reg_lbl:
+        st.markdown("지역 코드")
+    with col_reg_btn:
+        if st.button("지역코드 목록", use_container_width=True):
+            open_region_dialog()
+
+    sgg_raw = st.text_area(
+        "지역 코드",
+        key="sgg_raw_input",
+        height=100,
+        label_visibility="collapsed",
+    )
 
     year = month = divisor_days = None
     start_dt = end_dt = None

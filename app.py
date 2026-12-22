@@ -23,6 +23,22 @@ st.set_page_config(layout="wide")
 KST = timezone(timedelta(hours=9))
 API_KEY_ISSUE_URL = "https://www.data.go.kr/data/15142057/openapi.do"
 
+AVG_COLS_BY_MODE = {
+    "annual": ["일평균 승차", "일평균 하차"],
+    "monthly": ["일평균 승차", "일평균 하차"],
+    "daily": [
+        "전체 승차", "전체 하차",
+        "평일 승차", "평일 하차",
+        "토 승차", "토 하차",
+        "공 승차", "공 하차",
+    ],
+}
+SUM_COLS_BY_MODE = {
+    "annual": ["승차", "하차"],
+    "monthly": ["승차", "하차"],
+    "daily": [],
+}
+
 
 @st.cache_resource
 def get_traffic_store() -> dict:
@@ -89,10 +105,32 @@ def parse_codes(raw_text: str) -> list[str]:
     return list(dict.fromkeys(tokens))
 
 
-def to_excel_bytes(df: pd.DataFrame, raw_df: pd.DataFrame) -> bytes:
+def build_df_with_total(df: pd.DataFrame, mode: str) -> pd.DataFrame:
+    if df.empty:
+        return df
+    numeric_cols = AVG_COLS_BY_MODE[mode] + SUM_COLS_BY_MODE[mode]
+    total_row = {col: "" for col in df.columns}
+    total_row["정류장 코드"] = ""
+    total_row["정류장 순번"] = None
+    total_row["정류장 명칭"] = "총합"
+    for col in numeric_cols:
+        if col in df.columns:
+            total_row[col] = df[col].sum()
+    return pd.concat([df, pd.DataFrame([total_row])], ignore_index=True)
+
+
+def to_excel_bytes(df: pd.DataFrame, raw_df: pd.DataFrame, mode: str) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="집계결과")
+        ws = writer.sheets["집계결과"]
+        numeric_cols = AVG_COLS_BY_MODE[mode] + SUM_COLS_BY_MODE[mode]
+        for col_idx, col_name in enumerate(df.columns, start=1):
+            if col_name in numeric_cols:
+                for row_idx in range(2, len(df) + 2):
+                    cell = ws.cell(row=row_idx, column=col_idx)
+                    if isinstance(cell.value, (int, float)):
+                        cell.number_format = "#,##0"
         if not raw_df.empty:
             raw_df.to_excel(writer, index=False, sheet_name="원본데이터")
     buf.seek(0)
@@ -183,6 +221,8 @@ if "rte_id_input" not in st.session_state:
     st.session_state["rte_id_input"] = ""
 if "sgg_raw_input" not in st.session_state:
     st.session_state["sgg_raw_input"] = ""
+if "pending_rte_id" in st.session_state:
+    st.session_state["rte_id_input"] = st.session_state.pop("pending_rte_id")
 if "pending_sgg_raw" in st.session_state:
     st.session_state["sgg_raw_input"] = st.session_state.pop("pending_sgg_raw")
 
@@ -205,10 +245,9 @@ if not route_df.empty:
             )
             selected_rows = event.selection.rows
             if selected_rows and selected_rows[0] < len(matched):
-                picked_id = matched.iloc[selected_rows[0]]["노선아이디"]
-                if st.session_state.get("last_picked_rte_id") != picked_id:
-                    st.session_state["last_picked_rte_id"] = picked_id
-                    st.session_state["rte_id_input"] = picked_id
+                picked_id = str(matched.iloc[selected_rows[0]]["노선아이디"]).strip()
+                if st.session_state.get("rte_id_input") != picked_id:
+                    st.session_state["pending_rte_id"] = picked_id
                     st.rerun()
 
 with st.sidebar:
@@ -359,8 +398,10 @@ if run_btn:
                     .fillna("")
                 )
 
+            df = build_df_with_total(df, mode)
             progress_bar.progress(1.0, text="100%")
             st.session_state["result"] = {
+                "mode": mode,
                 "df": df,
                 "raw_df": raw_df,
                 "filename": f"{file_tag}.xlsx",
@@ -370,15 +411,25 @@ if run_btn:
 
 if "result" in st.session_state:
     res = st.session_state["result"]
+    res_mode = res["mode"]
     df = res["df"]
     raw_df = res["raw_df"]
 
     if not df.empty:
-        excel_bytes = to_excel_bytes(df, raw_df)
+        excel_bytes = to_excel_bytes(df, raw_df, res_mode)
         st.download_button(
             label="엑셀 다운로드",
             data=excel_bytes,
             file_name=res["filename"],
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        col_config = {
+            col: st.column_config.NumberColumn(format="%.0f")
+            for col in (AVG_COLS_BY_MODE[res_mode] + SUM_COLS_BY_MODE[res_mode])
+        }
+        st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True,
+            column_config=col_config,
+        )

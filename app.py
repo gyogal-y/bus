@@ -1,20 +1,65 @@
+import hashlib
 import io
 import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 import streamlit as st
 
 from api_client import (
+    DAILY_TRAFFIC_LIMIT,
     MAX_DAILY_RANGE,
+    TrafficExceededError,
     fetch_annual_or_monthly,
     fetch_daily,
     get_default_days,
+    normalize_service_key,
 )
 from region import CURRENT_REGIONS, PAST_REGIONS
 
 st.set_page_config(layout="wide")
+
+KST = timezone(timedelta(hours=9))
+API_KEY_ISSUE_URL = "https://www.data.go.kr/data/15142057/openapi.do"
+
+
+@st.cache_resource
+def get_traffic_store() -> dict:
+    return {"date": "", "counts": {}}
+
+
+def _today_kst() -> str:
+    return datetime.now(KST).strftime("%Y-%m-%d")
+
+
+def _key_hash(service_key: str) -> str:
+    norm = normalize_service_key(service_key)
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+
+def _sync_traffic_date(store: dict):
+    today = _today_kst()
+    if store["date"] != today:
+        store["date"] = today
+        store["counts"] = {}
+
+
+def get_traffic_count(service_key: str) -> int:
+    if not service_key.strip():
+        return 0
+    store = get_traffic_store()
+    _sync_traffic_date(store)
+    return store["counts"].get(_key_hash(service_key), 0)
+
+
+def increment_traffic(service_key: str) -> int:
+    store = get_traffic_store()
+    _sync_traffic_date(store)
+    kh = _key_hash(service_key)
+    cur = store["counts"].get(kh, 0)
+    store["counts"][kh] = cur + 1
+    return cur + 1
 
 
 @st.cache_data
@@ -167,7 +212,20 @@ if not route_df.empty:
                     st.rerun()
 
 with st.sidebar:
-    service_key = st.text_input("API 키", type="password")
+    traffic_placeholder = st.empty()
+
+    col_key_lbl, col_key_link = st.columns([1, 1], vertical_alignment="bottom")
+    with col_key_lbl:
+        st.markdown("API 키")
+    with col_key_link:
+        st.markdown(
+            f'<div style="text-align: right;"><a href="{API_KEY_ISSUE_URL}" target="_blank">API키 발급</a></div>',
+            unsafe_allow_html=True,
+        )
+    service_key = st.text_input("API 키", type="password", label_visibility="collapsed")
+
+    used_traffic = get_traffic_count(service_key)
+    traffic_placeholder.metric("오늘 사용한 트래픽", f"{used_traffic}/{DAILY_TRAFFIC_LIMIT}")
 
     mode_label = st.radio("조회 유형", ["일별", "월별", "연도별"], horizontal=True)
     mode = {"일별": "daily", "월별": "monthly", "연도별": "annual"}[mode_label]
@@ -233,7 +291,7 @@ with st.sidebar:
             end_dt = st.date_input("종료일", value=today - timedelta(days=1))
 
         include_no_data = st.checkbox("데이터 없는 날짜 포함", value=False)
-        extra_holidays_raw = st.text_input("추가 공휴일")
+        extra_holidays_raw = st.text_input("공휴일 추가")
 
     run_btn = st.button("조회", type="primary", use_container_width=True)
 
@@ -251,42 +309,64 @@ if run_btn:
             ratio = min(cur / max(total, 1), 1.0)
             progress_bar.progress(ratio, text=f"{cur} / {total} ({int(ratio * 100)}%)")
 
-        if mode in ("annual", "monthly"):
-            df, raw_df, meta = fetch_annual_or_monthly(
-                mode=mode,
-                service_key=service_key,
-                year=year,
-                month=month,
-                sgg_cd_list=sgg_cd_list,
-                rte_id=rte_id,
-                divisor_days=divisor_days,
-                station_lookup=station_lookup,
-                progress_callback=on_progress,
-            )
-            file_tag = f"{rte_id}_{meta['date_val']}"
-        else:
-            extra_holidays = parse_codes(extra_holidays_raw)
-            start_str = start_dt.strftime("%Y%m%d")
-            end_str = end_dt.strftime("%Y%m%d")
-            df, raw_df, meta = fetch_daily(
-                service_key=service_key,
-                start_date=start_str,
-                end_date=end_str,
-                sgg_cd_list=sgg_cd_list,
-                rte_id=rte_id,
-                include_no_data=include_no_data,
-                extra_holidays=extra_holidays,
-                station_lookup=station_lookup,
-                progress_callback=on_progress,
-            )
-            file_tag = f"{rte_id}_{start_str}_{end_str}"
+        def on_api_call():
+            new_count = increment_traffic(service_key)
+            traffic_placeholder.metric("오늘 사용한 트래픽", f"{new_count}/{DAILY_TRAFFIC_LIMIT}")
 
-        progress_bar.progress(1.0, text="100%")
-        st.session_state["result"] = {
-            "df": df,
-            "raw_df": raw_df,
-            "filename": f"{file_tag}.xlsx",
-        }
+        try:
+            if mode in ("annual", "monthly"):
+                df, raw_df, meta = fetch_annual_or_monthly(
+                    mode=mode,
+                    service_key=service_key,
+                    year=year,
+                    month=month,
+                    sgg_cd_list=sgg_cd_list,
+                    rte_id=rte_id,
+                    divisor_days=divisor_days,
+                    station_lookup=station_lookup,
+                    progress_callback=on_progress,
+                    on_api_call=on_api_call,
+                )
+                file_tag = f"{rte_id}_{meta['date_val']}"
+            else:
+                extra_holidays = parse_codes(extra_holidays_raw)
+                start_str = start_dt.strftime("%Y%m%d")
+                end_str = end_dt.strftime("%Y%m%d")
+                df, raw_df, meta = fetch_daily(
+                    service_key=service_key,
+                    start_date=start_str,
+                    end_date=end_str,
+                    sgg_cd_list=sgg_cd_list,
+                    rte_id=rte_id,
+                    include_no_data=include_no_data,
+                    extra_holidays=extra_holidays,
+                    station_lookup=station_lookup,
+                    progress_callback=on_progress,
+                    on_api_call=on_api_call,
+                )
+                file_tag = f"{rte_id}_{start_str}_{end_str}"
+
+            if station_lookup and not df.empty:
+                _, _, id_map = station_lookup
+                empty_mask = df["정류장 명칭"].astype(str).str.strip() == ""
+                df.loc[empty_mask, "정류장 명칭"] = (
+                    df.loc[empty_mask, "정류장 코드"]
+                    .astype(str)
+                    .str.strip()
+                    .str.lstrip("0")
+                    .replace("", "0")
+                    .map(id_map)
+                    .fillna("")
+                )
+
+            progress_bar.progress(1.0, text="100%")
+            st.session_state["result"] = {
+                "df": df,
+                "raw_df": raw_df,
+                "filename": f"{file_tag}.xlsx",
+            }
+        except TrafficExceededError:
+            st.error("오늘의 트래픽을 전부 소진하였습니다.")
 
 if "result" in st.session_state:
     res = st.session_state["result"]

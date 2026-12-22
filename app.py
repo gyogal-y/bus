@@ -156,10 +156,10 @@ if not route_df.empty:
                 hide_index=True,
                 on_select="rerun",
                 selection_mode="single-row",
-                key="route_search_table",
+                key=f"route_search_table_{keyword}",
             )
             selected_rows = event.selection.rows
-            if selected_rows:
+            if selected_rows and selected_rows[0] < len(matched):
                 picked_id = matched.iloc[selected_rows[0]]["노선아이디"]
                 if st.session_state.get("last_picked_rte_id") != picked_id:
                     st.session_state["last_picked_rte_id"] = picked_id

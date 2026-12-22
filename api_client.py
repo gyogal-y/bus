@@ -39,7 +39,7 @@ def get_default_days(mode: str, year: int, month: int | None = None) -> int:
 
 
 def _safe_avg(total: int, days: int) -> float:
-    return round(total / days, 2) if days > 0 else 0.0
+    return (total / days) if days > 0 else 0.0
 
 
 def _extract_items(body: dict) -> list:
@@ -231,8 +231,8 @@ def fetch_annual_or_monthly(
         goff = info["goff"]
         rows.append([
             sttn_id,
-            info["sttn_nm"],
             seq,
+            info["sttn_nm"],
             _safe_avg(ride, calc_days),
             _safe_avg(goff, calc_days),
             ride,
@@ -241,8 +241,8 @@ def fetch_annual_or_monthly(
 
     columns = [
         "정류장 코드",
-        "정류장 명칭",
         "정류장 순번",
+        "정류장 명칭",
         "일평균 승차",
         "일평균 하차",
         "승차",
@@ -392,8 +392,8 @@ def fetch_daily(
         info = agg_data[(seq, sttn_id)]
         rows.append([
             sttn_id,
-            info["sttn_nm"],
             seq,
+            info["sttn_nm"],
             _safe_avg(info["all"]["ride"], calc_day_counts["all"]),
             _safe_avg(info["all"]["goff"], calc_day_counts["all"]),
             _safe_avg(info["weekday"]["ride"], calc_day_counts["weekday"]),
@@ -405,7 +405,7 @@ def fetch_daily(
         ])
 
     columns = [
-        "정류장 코드", "정류장 명칭", "정류장 순번",
+        "정류장 코드", "정류장 순번", "정류장 명칭",
         "전체 승차", "전체 하차",
         "평일 승차", "평일 하차",
         "토 승차", "토 하차",

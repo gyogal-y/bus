@@ -943,9 +943,10 @@ function renderRegionSearch(query) {
           btn.type = "button";
           btn.className = "region-btn" + (selectedSet.has(code) ? " selected" : "");
           btn.dataset.code = code;
+          const prefix = groupLabel === "현행" ? "" : `[${groupLabel}] `;
           btn.textContent = name === sido
-            ? `[${groupLabel}] ${sido} (${code})`
-            : `[${groupLabel}] ${sido} ${name} (${code})`;
+            ? `${prefix}${sido} (${code})`
+            : `${prefix}${sido} ${name} (${code})`;
           btn.addEventListener("click", () => toggleDialogCode(code));
           grid.appendChild(btn);
           if (++count >= 60) break;

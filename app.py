@@ -507,7 +507,7 @@ with st.sidebar:
     elif mode == "monthly":
         col_y, col_m = st.columns(2)
         with col_y:
-            year = int(st.number_input("연도", min_value=2015, max_value=2030, value=2025, step=1))
+            year = int(st.number_input("연도", min_value=2024, max_value=2030, value=2026, step=1))
         with col_m:
             month = int(st.selectbox("월", list(range(1, 13)), index=9))
         default_days = get_default_days("monthly", year, month)

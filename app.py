@@ -2,6 +2,8 @@ import hashlib
 import io
 import os
 import re
+from openpyxl.styles import Alignment
+from openpyxl.utils import get_column_letter
 from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
@@ -219,18 +221,56 @@ def build_view_df(
     return out, numeric_cols
 
 
-def to_excel_bytes(df: pd.DataFrame, raw_df: pd.DataFrame, numeric_cols: list[str]) -> bytes:
+def _px_to_excel_width(px: int) -> float:
+    return round((px - 5) / 8, 2)
+
+
+def to_excel_bytes(
+    df: pd.DataFrame,
+    raw_df: pd.DataFrame,
+    numeric_cols: list[str],
+    use_user_type: bool = False,
+) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="집계결과")
         ws = writer.sheets["집계결과"]
+        col_map = {name: idx for idx, name in enumerate(df.columns, start=1)}
+
         numeric_set = set(numeric_cols)
-        for col_idx, col_name in enumerate(df.columns, start=1):
+        for col_name, col_idx in col_map.items():
             if col_name in numeric_set:
                 for row_idx in range(2, len(df) + 2):
                     cell = ws.cell(row=row_idx, column=col_idx)
                     if isinstance(cell.value, (int, float)):
                         cell.number_format = "#,##0"
+
+        if use_user_type and len(df) > 1:
+            n_data = len(df) - 1  # 마지막 총합 행 제외
+            i = 0
+            while i < n_data:
+                key = (df.iloc[i]["정류장 코드"], df.iloc[i]["정류장 순번"])
+                j = i + 1
+                while j < n_data and (df.iloc[j]["정류장 코드"], df.iloc[j]["정류장 순번"]) == key:
+                    j += 1
+                if j - i > 1:
+                    start_r, end_r = i + 2, j + 1
+                    for merge_col in ("정류장 코드", "정류장 순번", "정류장 명칭"):
+                        if merge_col in col_map:
+                            c_idx = col_map[merge_col]
+                            ws.merge_cells(
+                                start_row=start_r,
+                                start_column=c_idx,
+                                end_row=end_r,
+                                end_column=c_idx,
+                            )
+                            ws.cell(row=start_r, column=c_idx).alignment = Alignment(vertical="center")
+                i = j
+
+        for col_name, px in (("정류장 명칭", 350), ("이용자 유형", 170)):
+            if col_name in col_map:
+                ws.column_dimensions[get_column_letter(col_map[col_name])].width = _px_to_excel_width(px)
+
         if not raw_df.empty:
             clean_raw = raw_df.drop(columns=["_day_type"], errors="ignore")
             clean_raw.to_excel(writer, index=False, sheet_name="원본데이터")
@@ -543,7 +583,7 @@ if "result" in st.session_state:
         )
 
         with col_dl:
-            excel_bytes = to_excel_bytes(view_df, raw_df, numeric_cols)
+            excel_bytes = to_excel_bytes(view_df, raw_df, numeric_cols, use_user_type=use_user_type)
             st.download_button(
                 label="엑셀 다운로드",
                 data=excel_bytes,
@@ -552,12 +592,21 @@ if "result" in st.session_state:
                 use_container_width=True,
             )
 
+        display_df = view_df.copy()
+        if use_user_type and len(display_df) > 1:
+            data_part = display_df.iloc[:-1]
+            dup_mask = data_part.duplicated(subset=["정류장 코드", "정류장 순번"], keep="first")
+            dup_idx = dup_mask.index[dup_mask]
+            display_df.loc[dup_idx, "정류장 코드"] = ""
+            display_df.loc[dup_idx, "정류장 순번"] = None
+            display_df.loc[dup_idx, "정류장 명칭"] = ""
+
         col_config = {
             col: st.column_config.NumberColumn(format="%.0f")
             for col in numeric_cols
         }
         st.dataframe(
-            view_df,
+            display_df,
             use_container_width=True,
             hide_index=True,
             column_config=col_config,

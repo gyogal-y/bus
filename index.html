@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>노선 승하차 인원 조회</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --sidebar-bg: #f6f7f9;
+      --border: #dcdfe6;
+      --text: #1f2328;
+      --muted: #656d76;
+      --primary: #c0392b;
+      --primary-hover: #a93226;
+      --accent-bg: #fdf2f2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+      font-size: 14px;
+    }
+    .layout {
+      display: flex;
+      min-height: 100vh;
+    }
+    .sidebar {
+      width: 320px;
+      flex-shrink: 0;
+      background: var(--sidebar-bg);
+      border-right: 1px solid var(--border);
+      padding: 18px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .main {
+      flex: 1;
+      min-width: 0;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .traffic-box {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .traffic-box strong { display: block; margin-bottom: 2px; }
+    .traffic-box code {
+      background: #f0f2f6;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .field-label { font-weight: 500; font-size: 14px; }
+    .field-link {
+      font-size: 13px;
+      color: #0969da;
+      text-decoration: none;
+    }
+    .field-link:hover { text-decoration: underline; }
+    input[type="text"], input[type="password"], input[type="number"], input[type="date"], select, textarea {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fff;
+      font-size: 14px;
+      font-family: inherit;
+      color: var(--text);
+    }
+    textarea { resize: vertical; min-height: 88px; }
+    .pw-wrap { position: relative; }
+    .pw-wrap input { padding-right: 36px; }
+    .pw-toggle {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      border: none;
+      background: none;
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 13px;
+      padding: 2px 4px;
+    }
+    .radio-group {
+      display: flex;
+      gap: 14px;
+      align-items: center;
+      padding: 2px 0;
+    }
+    .radio-group label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .btn {
+      padding: 7px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      cursor: pointer;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    .btn:hover { background: #eef1f5; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-block { width: 100%; padding: 10px; font-size: 14px; }
+    .check-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .progress-wrap {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .progress-text { font-size: 13px; color: var(--muted); }
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      background: #e5e7eb;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--primary);
+      transition: width 0.15s ease;
+    }
+    .error-box {
+      display: none;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+      font-weight: 500;
+    }
+    .toolbar {
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .toggle-label input { width: 16px; height: 16px; accent-color: var(--primary); }
+    .table-wrap {
+      display: none;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: auto;
+      max-height: calc(100vh - 140px);
+    }
+    table.result-table {
+      border-collapse: collapse;
+      width: max-content;
+      min-width: 100%;
+      font-size: 13px;
+    }
+    table.result-table th, table.result-table td {
+      border: 1px solid #e5e7eb;
+      padding: 7px 10px;
+      white-space: nowrap;
+    }
+    table.result-table thead th {
+      position: sticky;
+      top: 0;
+      background: #f3f4f6;
+      text-align: center;
+      font-weight: 600;
+      z-index: 2;
+    }
+    table.result-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    table.result-table td.txt { text-align: left; }
+    table.result-table td.ctr { text-align: center; }
+    table.result-table tr.total-row td { background: #fafafa; font-weight: 600; }
+
+    /* Modals */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 10px;
+      width: min(920px, 100%);
+      max-height: 85vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+    }
+    .modal-header {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      font-size: 15px;
+    }
+    .modal-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .modal-close {
+      border: none;
+      background: none;
+      font-size: 20px;
+      cursor: pointer;
+      color: var(--muted);
+    }
+    .code-preview {
+      flex: 1;
+      background: #f6f8fa;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      min-height: 36px;
+      word-break: break-all;
+    }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      padding: 8px 14px;
+      border: none;
+      background: none;
+      cursor: pointer;
+      font-size: 14px;
+      color: var(--muted);
+      border-bottom: 2px solid transparent;
+    }
+    .tab-btn.active {
+      color: var(--primary);
+      border-bottom-color: var(--primary);
+      font-weight: 600;
+    }
+    details.sido-group {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      margin-bottom: 6px;
+    }
+    details.sido-group summary {
+      cursor: pointer;
+      font-weight: 600;
+      padding: 4px 0;
+    }
+    .region-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .region-grid.search-grid { grid-template-columns: repeat(3, 1fr); }
+    .region-btn {
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 12px;
+      text-align: center;
+    }
+    .region-btn.selected {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      font-weight: 600;
+    }
+    .route-table-wrap {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: auto;
+      max-height: 460px;
+    }
+    table.route-table {
+      border-collapse: collapse;
+      width: 100%;
+      font-size: 13px;
+    }
+    table.route-table th, table.route-table td {
+      border-bottom: 1px solid #e5e7eb;
+      padding: 7px 10px;
+      text-align: left;
+      white-space: nowrap;
+    }
+    table.route-table thead th {
+      position: sticky;
+      top: 0;
+      background: #f3f4f6;
+      font-weight: 600;
+    }
+    table.route-table tbody tr { cursor: pointer; }
+    table.route-table tbody tr:hover { background: var(--accent-bg); }
+
+    @media (max-width: 860px) {
+      .layout { flex-direction: column; }
+      .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
+      .region-grid { grid-template-columns: repeat(2, 1fr); }
+      .region-grid.search-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="traffic-box" id="trafficBox">
+        <strong>오늘 사용한 트래픽</strong>
+        일별 <code>0/1000</code> · 월별 <code>0/1000</code> · 연도별 <code>0/1000</code>
+      </div>
+
+      <div class="field">
+        <div class="field-row">
+          <span class="field-label">API 키</span>
+          <a class="field-link" href="https://www.data.go.kr/data/15142057/openapi.do" target="_blank" rel="noopener noreferrer">API키 발급</a>
+        </div>
+        <div class="pw-wrap">
+          <input type="password" id="apiKeyInput" autocomplete="off" />
+          <button type="button" class="pw-toggle" id="pwToggleBtn">표시</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">조회 유형</span>
+        <div class="radio-group">
+          <label><input type="radio" name="mode" value="daily" checked /> 일별</label>
+          <label><input type="radio" name="mode" value="monthly" /> 월별</label>
+          <label><input type="radio" name="mode" value="annual" /> 연도별</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="field-row">
+          <span class="field-label">노선 코드</span>
+          <button type="button" class="btn" id="openRouteBtn" disabled>노선코드 조회</button>
+        </div>
+        <input type="text" id="routeIdInput" />
+      </div>
+
+      <div class="field">
+        <div class="field-row">
+          <span class="field-label">지역 코드</span>
+          <button type="button" class="btn" id="openRegionBtn">지역코드 목록</button>
+        </div>
+        <textarea id="sggInput"></textarea>
+      </div>
+
+      <!-- 연도별 옵션 -->
+      <div id="annualOptions" class="field" style="display: none;">
+        <div class="field">
+          <span class="field-label">연도</span>
+          <input type="number" id="annualYear" min="2024" max="2030" value="2025" />
+        </div>
+        <div class="field">
+          <span class="field-label">기준 일수</span>
+          <input type="number" id="annualDays" min="1" max="366" value="365" />
+        </div>
+      </div>
+
+      <!-- 월별 옵션 -->
+      <div id="monthlyOptions" class="field" style="display: none;">
+        <div class="grid-2">
+          <div class="field">
+            <span class="field-label">연도</span>
+            <input type="number" id="monthlyYear" min="2024" max="2030" value="2026" />
+          </div>
+          <div class="field">
+            <span class="field-label">월</span>
+            <select id="monthlyMonth"></select>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">기준 일수</span>
+          <input type="number" id="monthlyDays" min="1" max="31" value="31" />
+        </div>
+      </div>
+
+      <!-- 일별 옵션 -->
+      <div id="dailyOptions" class="field">
+        <div class="grid-2">
+          <div class="field">
+            <span class="field-label">시작일</span>
+            <input type="date" id="startDate" />
+          </div>
+          <div class="field">
+            <span class="field-label">종료일</span>
+            <input type="date" id="endDate" />
+          </div>
+        </div>
+        <label class="check-label">
+          <input type="checkbox" id="includeNoData" />
+          <span>데이터 없는 날짜 포함</span>
+        </label>
+        <div class="field">
+          <span class="field-label">공휴일 추가</span>
+          <input type="text" id="extraHolidays" />
+        </div>
+      </div>
+
+      <button type="button" class="btn btn-primary btn-block" id="runBtn">조회</button>
+    </aside>
+
+    <main class="main">
+      <div class="progress-wrap" id="progressWrap">
+        <div class="progress-text" id="progressText">0%</div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+      </div>
+
+      <div class="error-box" id="errorBox"></div>
+
+      <div class="toolbar" id="toolbar">
+        <label class="toggle-label">
+          <input type="checkbox" id="toggleUserType" />
+          <span>이용자 유형</span>
+        </label>
+        <label class="toggle-label">
+          <input type="checkbox" id="toggleTimeZone" />
+          <span>시간대별</span>
+        </label>
+        <button type="button" class="btn" id="downloadBtn">엑셀 다운로드</button>
+      </div>
+
+      <div class="table-wrap" id="tableWrap">
+        <table class="result-table" id="resultTable"></table>
+      </div>
+    </main>
+  </div>
+
+  <!-- 노선코드 조회 모달 -->
+  <div class="modal-backdrop" id="routeModal">
+    <div class="modal">
+      <div class="modal-header">
+        <span>노선코드 조회</span>
+        <button type="button" class="modal-close" data-close="routeModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <span class="field-label">노선번호 / 노선명 / 교통수단 상세구분명</span>
+          <input type="text" id="routeSearchInput" autocomplete="off" />
+        </div>
+        <div class="route-table-wrap">
+          <table class="route-table" id="routeResultTable">
+            <thead>
+              <tr>
+                <th>노선아이디</th>
+                <th>노선번호</th>
+                <th>노선명</th>
+                <th>교통수단 상세구분명</th>
+                <th>기점 정류장 명</th>
+                <th>종점 정류장 명</th>
+              </tr>
+            </thead>
+            <tbody id="routeResultBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 지역코드 목록 모달 -->
+  <div class="modal-backdrop" id="regionModal">
+    <div class="modal">
+      <div class="modal-header">
+        <span>지역코드 목록</span>
+        <button type="button" class="modal-close" data-close="regionModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-row">
+          <div class="code-preview" id="regionPreview"></div>
+          <button type="button" class="btn" id="regionClearBtn">초기화</button>
+          <button type="button" class="btn btn-primary" id="regionApplyBtn">적용</button>
+        </div>
+        <div class="field">
+          <span class="field-label">시군구 검색</span>
+          <input type="text" id="regionSearchInput" autocomplete="off" />
+        </div>
+        <div id="regionSearchResults" style="display: none;"></div>
+        <div id="regionTabContainer">
+          <div class="tabs">
+            <button type="button" class="tab-btn active" data-tab="curr">현행 행정구역</button>
+            <button type="button" class="tab-btn" data-tab="past">과거 행정구역</button>
+          </div>
+          <div id="regionTabCurr" style="margin-top: 10px;"></div>
+          <div id="regionTabPast" style="margin-top: 10px; display: none;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+  <script src="regions.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

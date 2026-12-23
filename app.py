@@ -212,12 +212,34 @@ def build_view_df(
     base = base.sort_values(sort_cols, kind="stable").reset_index(drop=True)
     out = base[id_cols + numeric_cols].copy()
 
-    total_row = {col: "" for col in out.columns}
-    total_row["정류장 순번"] = None
-    total_row["정류장 명칭"] = "총합"
+    total_rows = []
+    overall_row = {col: "" for col in out.columns}
+    overall_row["정류장 순번"] = None
+    overall_row["정류장 명칭"] = "총합"
+    if use_user_type:
+        overall_row["이용자 유형"] = "전체"
     for col in numeric_cols:
-        total_row[col] = out[col].sum()
-    out = pd.concat([out, pd.DataFrame([total_row])], ignore_index=True)
+        overall_row[col] = out[col].sum()
+    total_rows.append(overall_row)
+
+    if use_user_type:
+        ut_order = (
+            base[["_ut_cd", "_ut_nm"]]
+            .drop_duplicates()
+            .sort_values(["_ut_cd", "_ut_nm"], kind="stable")["_ut_nm"]
+            .tolist()
+        )
+        for ut_nm in ut_order:
+            sub = out[out["이용자 유형"] == ut_nm]
+            ut_row = {col: "" for col in out.columns}
+            ut_row["정류장 순번"] = None
+            ut_row["정류장 명칭"] = "총합"
+            ut_row["이용자 유형"] = ut_nm
+            for col in numeric_cols:
+                ut_row[col] = sub[col].sum()
+            total_rows.append(ut_row)
+
+    out = pd.concat([out, pd.DataFrame(total_rows)], ignore_index=True)
     return out, numeric_cols
 
 
@@ -246,12 +268,16 @@ def to_excel_bytes(
                         cell.number_format = "#,##0"
 
         if use_user_type and len(df) > 1:
-            n_data = len(df) - 1  # 마지막 총합 행 제외
+            def _group_key(row):
+                seq = "" if pd.isna(row["정류장 순번"]) else str(row["정류장 순번"])
+                return (str(row["정류장 코드"]), seq, str(row["정류장 명칭"]))
+
+            n_rows = len(df)
             i = 0
-            while i < n_data:
-                key = (df.iloc[i]["정류장 코드"], df.iloc[i]["정류장 순번"])
+            while i < n_rows:
+                key = _group_key(df.iloc[i])
                 j = i + 1
-                while j < n_data and (df.iloc[j]["정류장 코드"], df.iloc[j]["정류장 순번"]) == key:
+                while j < n_rows and _group_key(df.iloc[j]) == key:
                     j += 1
                 if j - i > 1:
                     start_r, end_r = i + 2, j + 1
@@ -594,12 +620,18 @@ if "result" in st.session_state:
 
         display_df = view_df.copy()
         if use_user_type and len(display_df) > 1:
-            data_part = display_df.iloc[:-1]
-            dup_mask = data_part.duplicated(subset=["정류장 코드", "정류장 순번"], keep="first")
+            dup_mask = display_df.duplicated(
+                subset=["정류장 코드", "정류장 순번", "정류장 명칭"],
+                keep="first",
+            )
             dup_idx = dup_mask.index[dup_mask]
             display_df.loc[dup_idx, "정류장 코드"] = ""
             display_df.loc[dup_idx, "정류장 순번"] = None
             display_df.loc[dup_idx, "정류장 명칭"] = ""
+
+        display_df["정류장 순번"] = display_df["정류장 순번"].apply(
+            lambda v: "" if pd.isna(v) or str(v).strip() == "" else str(int(v))
+        )
 
         col_config = {
             col: st.column_config.NumberColumn(format="%.0f")

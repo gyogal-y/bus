@@ -917,16 +917,13 @@ document.addEventListener("DOMContentLoaded", () => {
     monthSel.appendChild(opt);
   }
 
-  // Default daily dates (today - 7 ~ today - 1)
-  const now = new Date();
-  const fmt = d => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  };
-  document.getElementById("startDate").value = fmt(new Date(now.getTime() - 7 * 86400000));
-  document.getElementById("endDate").value = fmt(new Date(now.getTime() - 1 * 86400000));
+  // Default daily dates (KST 09:00 update 기준 26일 전)
+  const kstNow = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const offsetDays = kstNow.getUTCHours() < 9 ? 27 : 26;
+  const targetKst = new Date(kstNow.getTime() - offsetDays * 86400000);
+  const defaultDailyDate = targetKst.toISOString().slice(0, 10);
+  document.getElementById("startDate").value = defaultDailyDate;
+  document.getElementById("endDate").value = defaultDailyDate;
 
   // Build region accordions
   buildRegionAccordions(document.getElementById("regionTabCurr"), CURRENT_REGIONS);

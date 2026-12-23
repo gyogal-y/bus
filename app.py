@@ -216,13 +216,30 @@ def open_region_dialog():
 
 @st.dialog("노선코드 조회", width="large")
 def open_route_dialog(route_df: pd.DataFrame):
-    keyword = st.text_input("노선번호 / 노선명", key="dialog_route_search").strip()
-    if keyword:
-        mask = (
-            route_df["노선번호"].str.contains(keyword, case=False, na=False, regex=False)
-            | route_df["노선명"].str.contains(keyword, case=False, na=False, regex=False)
+    keyword = st.text_input("노선번호 / 노선명 / 교통수단 상세구분명", key="dialog_route_search").strip()
+    tokens = [t for t in keyword.split() if t]
+    if tokens:
+        match_count = pd.Series(0, index=route_df.index, dtype=int)
+        exact_bonus = pd.Series(0, index=route_df.index, dtype=int)
+
+        for t in tokens:
+            hit = (
+                route_df["노선번호"].str.contains(t, case=False, na=False, regex=False)
+                | route_df["노선명"].str.contains(t, case=False, na=False, regex=False)
+                | route_df["교통수단 상세구분명"].str.contains(t, case=False, na=False, regex=False)
+            )
+            match_count += hit.astype(int)
+            exact_bonus += (route_df["노선번호"].str.lower() == t.lower()).astype(int)
+
+        matched = (
+            route_df.assign(_mc=match_count, _eb=exact_bonus)
+            .loc[match_count > 0]
+            .sort_values(by=["_mc", "_eb"], ascending=[False, False], kind="stable")
+            .drop(columns=["_mc", "_eb"])
+            .head(200)
+            .reset_index(drop=True)
         )
-        matched = route_df[mask].head(200).reset_index(drop=True)
+
         event = st.dataframe(
             matched,
             use_container_width=True,

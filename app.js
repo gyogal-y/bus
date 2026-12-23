@@ -21,7 +21,6 @@ class TrafficExceededError extends Error {
 
 let stationLookup = null;
 let routeList = [];
-let routeFilterTab = "all";
 let dialogCodes = [];
 let lastResult = null;
 let isRunning = false;
@@ -184,10 +183,6 @@ async function fetchGzipCsv(url) {
 }
 
 async function loadReferenceData() {
-  const subwayList = typeof SUBWAY_ROUTES !== "undefined" ? SUBWAY_ROUTES : [];
-  routeList = [...subwayList];
-  document.getElementById("openRouteBtn").disabled = false;
-
   try {
     const [stations, routes] = await Promise.all([
       fetchGzipCsv("station.csv.gz").catch(() => []),
@@ -210,28 +205,24 @@ async function loadReferenceData() {
     }
 
     if (routes.length > 0) {
-      routeList = [...subwayList, ...routes];
+      routeList = routes;
+      document.getElementById("openRouteBtn").disabled = false;
     }
   } catch {}
 }
 
 function resolveStationName(rawNm, sggCd, ctpvCd, sttnId) {
   if (rawNm && rawNm.trim()) return rawNm.trim();
+  if (!stationLookup) return "";
   const rawId = String(sttnId ?? "").trim();
   const normId = stripLeadingZeros(rawId);
-  const subMap = typeof SUBWAY_STATION_NAMES !== "undefined" ? SUBWAY_STATION_NAMES : null;
   for (const cand of [rawId, normId]) {
     if (!cand) continue;
-    if (stationLookup) {
-      const found =
-        stationLookup.sggMap.get(`${sggCd}|${cand}`) ||
-        stationLookup.ctpvMap.get(`${ctpvCd}|${cand}`) ||
-        stationLookup.idMap.get(cand);
-      if (found) return found;
-    }
-    if (subMap && subMap[`${ctpvCd}|${cand}`]) {
-      return subMap[`${ctpvCd}|${cand}`];
-    }
+    const found =
+      stationLookup.sggMap.get(`${sggCd}|${cand}`) ||
+      stationLookup.ctpvMap.get(`${ctpvCd}|${cand}`) ||
+      stationLookup.idMap.get(cand);
+    if (found) return found;
   }
   return "";
 }
@@ -330,65 +321,7 @@ async function fetchPage({
   return null;
 }
 
-function resolveQueryPlan(rteIdRaw, userSggList) {
-  const cleaned = rteIdRaw.trim();
-  const normKey = cleaned.split(/[\s,]+/).filter(Boolean).join(",");
-  const subwayList = typeof SUBWAY_ROUTES !== "undefined" ? SUBWAY_ROUTES : [];
-  const matched = subwayList.find(r => r["노선아이디"] === normKey || r["노선명"] === cleaned);
-  const userSggSet = new Set(userSggList.map(String));
-
-  if (matched && Array.isArray(matched.queries)) {
-    const tasks = [];
-    for (const seg of matched.queries) {
-      const includeIds = seg.includeIds ? new Set(seg.includeIds.map(stripLeadingZeros)) : null;
-      const excludeIds = seg.excludeIds ? new Set(seg.excludeIds.map(stripLeadingZeros)) : null;
-      for (const sgg of seg.sggCodes) {
-        if (userSggSet.has(String(sgg))) {
-          tasks.push({ rteId: String(seg.rteId), sggCd: String(sgg), includeIds, excludeIds });
-        }
-      }
-    }
-    const orderMap = new Map();
-    if (Array.isArray(matched.stationOrder)) {
-      matched.stationOrder.forEach((id, idx) => orderMap.set(stripLeadingZeros(id), idx + 1));
-    }
-    return {
-      tasks,
-      orderMap: orderMap.size > 0 ? orderMap : null,
-      orderSize: matched.stationOrder ? matched.stationOrder.length : 0,
-      routeLabel: matched["노선명"],
-    };
-  }
-
-  const rteIds = cleaned.split(/[\s,]+/).filter(Boolean);
-  const tasks = [];
-  for (const rid of rteIds) {
-    for (const sgg of userSggList) {
-      tasks.push({ rteId: String(rid), sggCd: String(sgg), includeIds: null, excludeIds: null });
-    }
-  }
-  return { tasks, orderMap: null, orderSize: 0, routeLabel: rteIds.join("_") };
-}
-
-function shouldKeepItem(item, task) {
-  if (!task.includeIds && !task.excludeIds) return true;
-  const nid = stripLeadingZeros(item.sttn_id);
-  if (task.includeIds && !task.includeIds.has(nid)) return false;
-  if (task.excludeIds && task.excludeIds.has(nid)) return false;
-  return true;
-}
-
-function assignOrderedSeq(enriched, orderMap, orderSize) {
-  if (!orderMap) return;
-  const nid = stripLeadingZeros(enriched.sttn_id);
-  if (orderMap.has(nid)) {
-    enriched._ordered_seq = orderMap.get(nid);
-  } else {
-    enriched._ordered_seq = orderSize + (Number.parseInt(enriched.sttn_seq, 10) || 9999);
-  }
-}
-
-async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, tasks, orderMap, orderSize, divisorDays, onProgress }) {
+async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, sggList, rteId, divisorDays, onProgress }) {
   const url = URLS[mode];
   const dateParamName = mode === "annual" ? "opr_yr" : "opr_ym";
   const dateVal = mode === "annual" ? String(year) : `${year}${String(month).padStart(2, "0")}`;
@@ -396,13 +329,11 @@ async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, tasks, orde
   const calcDays = divisorDays > 0 ? divisorDays : defaultDays;
 
   const rawItems = [];
-  const totalTasks = tasks.length;
+  const totalTasks = sggList.length;
 
   for (let idx = 0; idx < totalTasks; idx++) {
-    const task = tasks[idx];
-    const sggCd = task.sggCd;
+    const sggCd = String(sggList[idx]);
     const ctpvCd = sggCd.slice(0, 2);
-    const rteId = task.rteId;
     const first = await fetchPage({
       url, serviceKey, dateParamName, dateValue: dateVal, ctpvCd, sggCd, rteId, pageNo: 1,
       mode, timeoutMs: 90000,
@@ -424,10 +355,8 @@ async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, tasks, orde
         }
         for (const items of allPages) {
           for (const item of items) {
-            if (!shouldKeepItem(item, task)) continue;
             const enriched = { ...item };
             enriched.sttn_nm = resolveStationName(item.sttn_nm, sggCd, ctpvCd, item.sttn_id);
-            assignOrderedSeq(enriched, orderMap, orderSize);
             rawItems.push(enriched);
           }
         }
@@ -456,7 +385,7 @@ function generateDates(startStr, endStr) {
   return dates;
 }
 
-async function fetchDaily({ serviceKey, startStr, endStr, tasks, orderMap, orderSize, includeNoData, extraHolidays, onProgress }) {
+async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includeNoData, extraHolidays, onProgress }) {
   const dates = generateDates(startStr, endStr);
   const extraSet = new Set(extraHolidays);
 
@@ -472,17 +401,16 @@ async function fetchDaily({ serviceKey, startStr, endStr, tasks, orderMap, order
 
   const rawItems = [];
   const validDates = new Set();
-  const totalSteps = dates.length * tasks.length;
+  const totalSteps = dates.length * sggList.length;
   let completed = 0;
 
   for (const { ymd } of dates) {
     const dayType = dateTypeMap.get(ymd);
     let hasData = false;
 
-    for (const task of tasks) {
-      const sggCd = task.sggCd;
+    for (const sggRaw of sggList) {
+      const sggCd = String(sggRaw);
       const ctpvCd = sggCd.slice(0, 2);
-      const rteId = task.rteId;
       const first = await fetchPage({
         url: URLS.daily, serviceKey, dateParamName: "opr_ymd", dateValue: ymd,
         ctpvCd, sggCd, rteId, pageNo: 1, mode: "daily", timeoutMs: 45000,
@@ -503,13 +431,11 @@ async function fetchDaily({ serviceKey, startStr, endStr, tasks, orderMap, order
             if (pageData) allPages.push(extractItems(pageData.Response.body || {}));
           }
           for (const items of allPages) {
+            if (items.length > 0) hasData = true;
             for (const item of items) {
-              if (!shouldKeepItem(item, task)) continue;
-              hasData = true;
               const enriched = { ...item };
               enriched.sttn_nm = resolveStationName(item.sttn_nm, sggCd, ctpvCd, item.sttn_id);
               enriched._day_type = dayType;
-              assignOrderedSeq(enriched, orderMap, orderSize);
               rawItems.push(enriched);
             }
           }
@@ -539,7 +465,7 @@ function buildViewData(rawItems, mode, meta, useUserType, useTimeZone) {
   const utOrderMap = new Map();
 
   for (const item of rawItems) {
-    const seq = item._ordered_seq !== undefined ? item._ordered_seq : (Number.parseInt(item.sttn_seq, 10) || 0);
+    const seq = Number.parseInt(item.sttn_seq, 10) || 0;
     const sttnId = String(item.sttn_id ?? "").trim();
     const sttnNm = String(item.sttn_nm ?? "").trim();
     const ride = Number.parseInt(item.ride_nope, 10) || 0;
@@ -807,7 +733,7 @@ async function downloadExcel() {
   // Raw data sheet
   if (lastResult.rawItems.length > 0) {
     const rawWs = wb.addWorksheet("원본데이터");
-    const rawCols = Object.keys(lastResult.rawItems[0]).filter(k => k !== "_day_type" && k !== "_ordered_seq");
+    const rawCols = Object.keys(lastResult.rawItems[0]).filter(k => k !== "_day_type");
     rawWs.addRow(rawCols);
     for (const item of lastResult.rawItems) {
       rawWs.addRow(rawCols.map(k => item[k] ?? ""));
@@ -829,41 +755,30 @@ async function downloadExcel() {
 function renderRouteSearch(keyword) {
   const tbody = document.getElementById("routeResultBody");
   const tokens = keyword.trim().split(/\s+/).filter(Boolean).map(t => t.toLowerCase());
-
-  const pool = routeList.filter(r => {
-    if (routeFilterTab === "subway") return !!r.isSubway;
-    if (routeFilterTab === "bus") return !r.isSubway;
-    return true;
-  });
-
-  let rows;
   if (!tokens.length) {
-    if (routeFilterTab === "subway") {
-      rows = pool;
-    } else {
-      tbody.innerHTML = "";
-      return;
-    }
-  } else {
-    const scored = [];
-    for (const r of pool) {
-      const no = (r["노선번호"] || "").toLowerCase();
-      const nm = (r["노선명"] || "").toLowerCase();
-      const tp = (r["교통수단 상세구분명"] || "").toLowerCase();
-      let mc = 0;
-      let eb = 0;
-      for (const t of tokens) {
-        if (no.includes(t) || nm.includes(t) || tp.includes(t)) mc++;
-        if (no === t || nm === t) eb++;
-      }
-      if (mc > 0) scored.push({ r, mc, eb });
-    }
-    scored.sort((a, b) => b.mc - a.mc || b.eb - a.eb);
-    rows = scored.slice(0, 200).map(x => x.r);
+    tbody.innerHTML = "";
+    return;
   }
 
-  tbody.innerHTML = rows.map(r => `
-    <tr data-id="${escapeHtml(r["노선아이디"])}" data-sgg="${escapeHtml((r.sggCodes || []).join(" "))}">
+  const scored = [];
+  for (const r of routeList) {
+    const no = (r["노선번호"] || "").toLowerCase();
+    const nm = (r["노선명"] || "").toLowerCase();
+    const tp = (r["교통수단 상세구분명"] || "").toLowerCase();
+    let mc = 0;
+    let eb = 0;
+    for (const t of tokens) {
+      if (no.includes(t) || nm.includes(t) || tp.includes(t)) mc++;
+      if (no === t) eb++;
+    }
+    if (mc > 0) scored.push({ r, mc, eb });
+  }
+
+  scored.sort((a, b) => b.mc - a.mc || b.eb - a.eb);
+  const top = scored.slice(0, 200);
+
+  tbody.innerHTML = top.map(({ r }) => `
+    <tr data-id="${escapeHtml(r["노선아이디"])}">
       <td>${escapeHtml(r["노선아이디"])}</td>
       <td>${escapeHtml(r["노선번호"])}</td>
       <td>${escapeHtml(r["노선명"])}</td>
@@ -1073,25 +988,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Route search, filter tabs & row click
+  // Route search & row click
   document.getElementById("routeSearchInput").addEventListener("input", e => {
     renderRouteSearch(e.target.value);
-  });
-  document.querySelectorAll("#routeFilterTabs .tab-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("#routeFilterTabs .tab-btn").forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      routeFilterTab = btn.dataset.routeTab;
-      renderRouteSearch(document.getElementById("routeSearchInput").value);
-    });
   });
   document.getElementById("routeResultBody").addEventListener("click", e => {
     const tr = e.target.closest("tr");
     if (!tr || !tr.dataset.id) return;
     document.getElementById("routeIdInput").value = tr.dataset.id;
-    if (tr.dataset.sgg) {
-      document.getElementById("sggInput").value = tr.dataset.sgg;
-    }
     document.getElementById("routeModal").classList.remove("open");
   });
 
@@ -1147,13 +1051,6 @@ document.addEventListener("DOMContentLoaded", () => {
     runBtn.disabled = true;
     setProgress(0, 1);
 
-    const plan = resolveQueryPlan(rteId, sggList);
-    if (!plan.tasks.length) {
-      isRunning = false;
-      runBtn.disabled = false;
-      return;
-    }
-
     try {
       let result;
       let fileTag;
@@ -1161,24 +1058,24 @@ document.addEventListener("DOMContentLoaded", () => {
         const year = Number(document.getElementById("annualYear").value);
         const divisorDays = Number(document.getElementById("annualDays").value);
         result = await fetchAnnualOrMonthly({
-          mode, serviceKey, year, month: null, tasks: plan.tasks, orderMap: plan.orderMap, orderSize: plan.orderSize, divisorDays, onProgress: setProgress,
+          mode, serviceKey, year, month: null, sggList, rteId, divisorDays, onProgress: setProgress,
         });
-        fileTag = `${plan.routeLabel}_${result.meta.dateVal}`;
+        fileTag = `${rteId}_${result.meta.dateVal}`;
       } else if (mode === "monthly") {
         const year = Number(document.getElementById("monthlyYear").value);
         const month = Number(document.getElementById("monthlyMonth").value);
         const divisorDays = Number(document.getElementById("monthlyDays").value);
         result = await fetchAnnualOrMonthly({
-          mode, serviceKey, year, month, tasks: plan.tasks, orderMap: plan.orderMap, orderSize: plan.orderSize, divisorDays, onProgress: setProgress,
+          mode, serviceKey, year, month, sggList, rteId, divisorDays, onProgress: setProgress,
         });
-        fileTag = `${plan.routeLabel}_${result.meta.dateVal}`;
+        fileTag = `${rteId}_${result.meta.dateVal}`;
       } else {
         const includeNoData = document.getElementById("includeNoData").checked;
         const extraHolidays = parseCodes(document.getElementById("extraHolidays").value);
         result = await fetchDaily({
-          serviceKey, startStr, endStr, tasks: plan.tasks, orderMap: plan.orderMap, orderSize: plan.orderSize, includeNoData, extraHolidays, onProgress: setProgress,
+          serviceKey, startStr, endStr, sggList, rteId, includeNoData, extraHolidays, onProgress: setProgress,
         });
-        fileTag = `${plan.routeLabel}_${startStr.replace(/-/g, "")}_${endStr.replace(/-/g, "")}`;
+        fileTag = `${rteId}_${startStr.replace(/-/g, "")}_${endStr.replace(/-/g, "")}`;
       }
 
       document.getElementById("progressFill").style.width = "100%";

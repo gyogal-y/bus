@@ -205,12 +205,14 @@ def fetch_annual_or_monthly(
                     pages_items.append(_extract_items(page_data.get("Response", {}).get("body", {})))
 
                 for items in pages_items:
-                    raw_items.extend(items)
                     for item in items:
                         seq = int(item["sttn_seq"])
                         sttn_id = str(item["sttn_id"])
                         raw_nm = str(item.get("sttn_nm") or "").strip()
                         sttn_nm = _resolve_station_name(raw_nm, sgg_cd, ctpv_cd, sttn_id, station_lookup)
+                        enriched = dict(item)
+                        enriched["sttn_nm"] = sttn_nm
+                        raw_items.append(enriched)
                         key = (seq, sttn_id)
 
                         if key not in agg_data:
@@ -311,12 +313,15 @@ def fetch_daily(
     def accumulate_items(items, day_type, sgg_cd, ctpv_cd):
         if not items:
             return 0
-        raw_items.extend(items)
         for item in items:
             seq = int(item["sttn_seq"])
             sttn_id = str(item["sttn_id"])
             raw_nm = str(item.get("sttn_nm") or "").strip()
             sttn_nm = _resolve_station_name(raw_nm, sgg_cd, ctpv_cd, sttn_id, station_lookup)
+            enriched = dict(item)
+            enriched["sttn_nm"] = sttn_nm
+            enriched["_day_type"] = day_type
+            raw_items.append(enriched)
             ride = int(item["ride_nope"])
             goff = int(item["goff_nope"])
 

@@ -94,7 +94,8 @@ def fetch_page(
     sgg_cd: str,
     rte_id: str,
     page_no: int,
-    max_retries: int = 5,
+    max_retries: int = 3,
+    timeout: tuple[int, int] = (10, 45),
     on_api_call=None,
 ):
     params = {
@@ -112,7 +113,7 @@ def fetch_page(
         if on_api_call:
             on_api_call()
         try:
-            response = requests.get(url, params=params, headers=HEADERS, timeout=30)
+            response = requests.get(url, params=params, headers=HEADERS, timeout=timeout)
             if response.status_code == 429 or _is_traffic_exceeded_text(response.text):
                 raise TrafficExceededError()
             response.raise_for_status()
@@ -180,6 +181,7 @@ def fetch_annual_or_monthly(
         ctpv_cd = sgg_cd[:2]
         first_data = fetch_page(
             url, service_key, date_param_name, date_val, ctpv_cd, sgg_cd, rte_id, 1,
+            timeout=(10, 90),
             on_api_call=on_api_call,
         )
 
@@ -197,6 +199,7 @@ def fetch_annual_or_monthly(
                 for page_no in range(2, total_pages + 1):
                     page_data = fetch_page(
                         url, service_key, date_param_name, date_val, ctpv_cd, sgg_cd, rte_id, page_no,
+                        timeout=(10, 90),
                         on_api_call=on_api_call,
                     )
                     if page_data is None:

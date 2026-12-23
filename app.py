@@ -22,22 +22,7 @@ st.set_page_config(layout="wide")
 
 KST = timezone(timedelta(hours=9))
 API_KEY_ISSUE_URL = "https://www.data.go.kr/data/15142057/openapi.do"
-
-AVG_COLS_BY_MODE = {
-    "annual": ["일평균 승차", "일평균 하차"],
-    "monthly": ["일평균 승차", "일평균 하차"],
-    "daily": [
-        "전체 승차", "전체 하차",
-        "평일 승차", "평일 하차",
-        "토 승차", "토 하차",
-        "공 승차", "공 하차",
-    ],
-}
-SUM_COLS_BY_MODE = {
-    "annual": ["승차", "하차"],
-    "monthly": ["승차", "하차"],
-    "daily": [],
-}
+TIME_ZONES = [f"{h:02d}" for h in range(4, 24)] + [f"{h:02d}" for h in range(0, 4)]
 
 
 @st.cache_resource
@@ -105,34 +90,150 @@ def parse_codes(raw_text: str) -> list[str]:
     return list(dict.fromkeys(tokens))
 
 
-def build_df_with_total(df: pd.DataFrame, mode: str) -> pd.DataFrame:
-    if df.empty:
-        return df
-    numeric_cols = AVG_COLS_BY_MODE[mode] + SUM_COLS_BY_MODE[mode]
-    total_row = {col: "" for col in df.columns}
-    total_row["정류장 코드"] = ""
+def build_view_df(
+    raw_df: pd.DataFrame,
+    mode: str,
+    meta: dict,
+    use_user_type: bool,
+    use_time_zone: bool,
+    station_lookup=None,
+):
+    if raw_df.empty:
+        return pd.DataFrame(), []
+
+    work = raw_df.copy()
+    work["_seq"] = pd.to_numeric(work["sttn_seq"], errors="coerce").fillna(0).astype(int)
+    work["_sttn_id"] = work["sttn_id"].astype(str).str.strip()
+    if "sttn_nm" in work.columns:
+        work["_sttn_nm"] = work["sttn_nm"].fillna("").astype(str).str.strip()
+    else:
+        work["_sttn_nm"] = ""
+
+    if station_lookup:
+        _, _, id_map = station_lookup
+        empty_mask = work["_sttn_nm"] == ""
+        if empty_mask.any():
+            work.loc[empty_mask, "_sttn_nm"] = (
+                work.loc[empty_mask, "_sttn_id"]
+                .str.lstrip("0")
+                .replace("", "0")
+                .map(id_map)
+                .fillna("")
+            )
+
+    work["_ride"] = pd.to_numeric(work["ride_nope"], errors="coerce").fillna(0).astype(int)
+    work["_goff"] = pd.to_numeric(work["goff_nope"], errors="coerce").fillna(0).astype(int)
+
+    if use_user_type:
+        work["_ut_cd"] = work["users_type_cd"].fillna("").astype(str).str.strip() if "users_type_cd" in work.columns else ""
+        work["_ut_nm"] = work["users_type_nm"].fillna("").astype(str).str.strip() if "users_type_nm" in work.columns else work["_ut_cd"]
+        group_keys = ["_seq", "_sttn_id", "_ut_cd", "_ut_nm"]
+    else:
+        group_keys = ["_seq", "_sttn_id"]
+
+    nm_map = (
+        work[work["_sttn_nm"] != ""]
+        .groupby(["_seq", "_sttn_id"])["_sttn_nm"]
+        .first()
+        .to_dict()
+    )
+
+    base = work.groupby(group_keys, as_index=False).agg(
+        _ride_sum=("_ride", "sum"),
+        _goff_sum=("_goff", "sum"),
+    )
+    base["정류장 코드"] = base["_sttn_id"]
+    base["정류장 순번"] = base["_seq"]
+    base["정류장 명칭"] = [nm_map.get((s, i), "") for s, i in zip(base["_seq"], base["_sttn_id"])]
+
+    id_cols = ["정류장 코드", "정류장 순번", "정류장 명칭"]
+    if use_user_type:
+        base["이용자 유형"] = base["_ut_nm"]
+        id_cols.append("이용자 유형")
+
+    numeric_cols = []
+    if mode in ("annual", "monthly"):
+        calc_days = meta.get("calc_days", 1) or 1
+        base["일평균 승차"] = base["_ride_sum"] / calc_days
+        base["일평균 하차"] = base["_goff_sum"] / calc_days
+        base["승차"] = base["_ride_sum"]
+        base["하차"] = base["_goff_sum"]
+        numeric_cols.extend(["일평균 승차", "일평균 하차", "승차", "하차"])
+    else:
+        c = meta.get("calc_day_counts", {"all": 0, "weekday": 0, "sat": 0, "holiday": 0})
+        base["전체 승차"] = (base["_ride_sum"] / c["all"]) if c["all"] > 0 else 0.0
+        base["전체 하차"] = (base["_goff_sum"] / c["all"]) if c["all"] > 0 else 0.0
+        numeric_cols.extend(["전체 승차", "전체 하차"])
+        idx_tuples = list(zip(*(base[k] for k in group_keys)))
+        for dt_key, label in (("weekday", "평일"), ("sat", "토"), ("holiday", "공")):
+            days = c[dt_key]
+            if "_day_type" in work.columns and days > 0:
+                sub = work[work["_day_type"] == dt_key].groupby(group_keys)[["_ride", "_goff"]].sum()
+                r_vals = [float(sub.loc[t, "_ride"]) / days if t in sub.index else 0.0 for t in idx_tuples]
+                g_vals = [float(sub.loc[t, "_goff"]) / days if t in sub.index else 0.0 for t in idx_tuples]
+            else:
+                r_vals = [0.0] * len(idx_tuples)
+                g_vals = [0.0] * len(idx_tuples)
+            base[f"{label} 승차"] = r_vals
+            base[f"{label} 하차"] = g_vals
+            numeric_cols.extend([f"{label} 승차", f"{label} 하차"])
+
+    if use_time_zone:
+        if "tzon" in work.columns:
+            work["_tz"] = work["tzon"].fillna("").astype(str).str.strip().str.zfill(2)
+        else:
+            work["_tz"] = ""
+        tz_div = meta.get("calc_day_counts", {}).get("all", 0) if mode == "daily" else 1
+        tz_ride = work.pivot_table(index=group_keys, columns="_tz", values="_ride", aggfunc="sum", fill_value=0)
+        tz_goff = work.pivot_table(index=group_keys, columns="_tz", values="_goff", aggfunc="sum", fill_value=0)
+        idx_tuples = list(zip(*(base[k] for k in group_keys)))
+        tz_data = {}
+        for tz in TIME_ZONES:
+            r_col = tz_ride[tz] if tz in tz_ride.columns else None
+            g_col = tz_goff[tz] if tz in tz_goff.columns else None
+            if tz_div > 0:
+                tz_data[f"{tz}시 승차"] = [
+                    float(r_col.loc[t]) / tz_div if (r_col is not None and t in r_col.index) else 0.0
+                    for t in idx_tuples
+                ]
+                tz_data[f"{tz}시 하차"] = [
+                    float(g_col.loc[t]) / tz_div if (g_col is not None and t in g_col.index) else 0.0
+                    for t in idx_tuples
+                ]
+            else:
+                tz_data[f"{tz}시 승차"] = [0.0] * len(idx_tuples)
+                tz_data[f"{tz}시 하차"] = [0.0] * len(idx_tuples)
+            numeric_cols.extend([f"{tz}시 승차", f"{tz}시 하차"])
+        base = pd.concat([base, pd.DataFrame(tz_data, index=base.index)], axis=1)
+
+    sort_cols = ["_seq", "_sttn_id"] + (["_ut_cd", "_ut_nm"] if use_user_type else [])
+    base = base.sort_values(sort_cols, kind="stable").reset_index(drop=True)
+    out = base[id_cols + numeric_cols].copy()
+
+    total_row = {col: "" for col in out.columns}
     total_row["정류장 순번"] = None
     total_row["정류장 명칭"] = "총합"
     for col in numeric_cols:
-        if col in df.columns:
-            total_row[col] = df[col].sum()
-    return pd.concat([df, pd.DataFrame([total_row])], ignore_index=True)
+        total_row[col] = out[col].sum()
+    out = pd.concat([out, pd.DataFrame([total_row])], ignore_index=True)
+    return out, numeric_cols
 
 
-def to_excel_bytes(df: pd.DataFrame, raw_df: pd.DataFrame, mode: str) -> bytes:
+def to_excel_bytes(df: pd.DataFrame, raw_df: pd.DataFrame, numeric_cols: list[str]) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="집계결과")
         ws = writer.sheets["집계결과"]
-        numeric_cols = AVG_COLS_BY_MODE[mode] + SUM_COLS_BY_MODE[mode]
+        numeric_set = set(numeric_cols)
         for col_idx, col_name in enumerate(df.columns, start=1):
-            if col_name in numeric_cols:
+            if col_name in numeric_set:
                 for row_idx in range(2, len(df) + 2):
                     cell = ws.cell(row=row_idx, column=col_idx)
                     if isinstance(cell.value, (int, float)):
                         cell.number_format = "#,##0"
         if not raw_df.empty:
-            raw_df.to_excel(writer, index=False, sheet_name="원본데이터")
+            clean_raw = raw_df.drop(columns=["_day_type"], errors="ignore")
+            clean_raw.to_excel(writer, index=False, sheet_name="원본데이터")
     buf.seek(0)
     return buf.getvalue()
 
@@ -409,25 +510,11 @@ if run_btn:
                 )
                 file_tag = f"{rte_id}_{start_str}_{end_str}"
 
-            if station_lookup and not df.empty:
-                _, _, id_map = station_lookup
-                empty_mask = df["정류장 명칭"].astype(str).str.strip() == ""
-                df.loc[empty_mask, "정류장 명칭"] = (
-                    df.loc[empty_mask, "정류장 코드"]
-                    .astype(str)
-                    .str.strip()
-                    .str.lstrip("0")
-                    .replace("", "0")
-                    .map(id_map)
-                    .fillna("")
-                )
-
-            df = build_df_with_total(df, mode)
             progress_bar.progress(1.0, text="100%")
             st.session_state["result"] = {
                 "mode": mode,
-                "df": df,
                 "raw_df": raw_df,
+                "meta": meta,
                 "filename": f"{file_tag}.xlsx",
             }
         except TrafficExceededError:
@@ -436,23 +523,41 @@ if run_btn:
 if "result" in st.session_state:
     res = st.session_state["result"]
     res_mode = res.get("mode", mode)
-    df = res["df"]
-    raw_df = res["raw_df"]
+    raw_df = res.get("raw_df", pd.DataFrame())
+    res_meta = res.get("meta", {})
 
-    if not df.empty:
-        excel_bytes = to_excel_bytes(df, raw_df, res_mode)
-        st.download_button(
-            label="엑셀 다운로드",
-            data=excel_bytes,
-            file_name=res["filename"],
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    if not raw_df.empty:
+        col_opt1, col_opt2, col_dl, _ = st.columns([1.2, 1.2, 1.5, 4], vertical_alignment="center")
+        with col_opt1:
+            use_user_type = st.toggle("이용자 유형", value=False)
+        with col_opt2:
+            use_time_zone = st.toggle("시간대별", value=False)
+
+        view_df, numeric_cols = build_view_df(
+            raw_df=raw_df,
+            mode=res_mode,
+            meta=res_meta,
+            use_user_type=use_user_type,
+            use_time_zone=use_time_zone,
+            station_lookup=station_lookup,
         )
+
+        with col_dl:
+            excel_bytes = to_excel_bytes(view_df, raw_df, numeric_cols)
+            st.download_button(
+                label="엑셀 다운로드",
+                data=excel_bytes,
+                file_name=res["filename"],
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+
         col_config = {
             col: st.column_config.NumberColumn(format="%.0f")
-            for col in (AVG_COLS_BY_MODE[res_mode] + SUM_COLS_BY_MODE[res_mode])
+            for col in numeric_cols
         }
         st.dataframe(
-            df,
+            view_df,
             use_container_width=True,
             hide_index=True,
             column_config=col_config,

@@ -48,21 +48,31 @@ def _sync_traffic_date(store: dict):
         store["counts"] = {}
 
 
-def get_traffic_count(service_key: str) -> int:
+def get_traffic_count(service_key: str, mode: str) -> int:
     if not service_key.strip():
         return 0
     store = get_traffic_store()
     _sync_traffic_date(store)
-    return store["counts"].get(_key_hash(service_key), 0)
+    return store["counts"].get((_key_hash(service_key), mode), 0)
 
 
-def increment_traffic(service_key: str) -> int:
+def increment_traffic(service_key: str, mode: str) -> int:
     store = get_traffic_store()
     _sync_traffic_date(store)
-    kh = _key_hash(service_key)
-    cur = store["counts"].get(kh, 0)
-    store["counts"][kh] = cur + 1
+    key = (_key_hash(service_key), mode)
+    cur = store["counts"].get(key, 0)
+    store["counts"][key] = cur + 1
     return cur + 1
+
+
+def render_traffic(placeholder, service_key: str):
+    d = get_traffic_count(service_key, "daily")
+    m = get_traffic_count(service_key, "monthly")
+    a = get_traffic_count(service_key, "annual")
+    placeholder.markdown(
+        f"**오늘 사용한 트래픽**  \n"
+        f"일별 `{d}/{DAILY_TRAFFIC_LIMIT}` · 월별 `{m}/{DAILY_TRAFFIC_LIMIT}` · 연도별 `{a}/{DAILY_TRAFFIC_LIMIT}`"
+    )
 
 
 @st.cache_data
@@ -447,8 +457,7 @@ with st.sidebar:
         )
     service_key = st.text_input("API 키", type="password", label_visibility="collapsed")
 
-    used_traffic = get_traffic_count(service_key)
-    traffic_placeholder.metric("오늘 사용한 트래픽", f"{used_traffic}/{DAILY_TRAFFIC_LIMIT}")
+    render_traffic(traffic_placeholder, service_key)
 
     mode_label = st.radio("조회 유형", ["일별", "월별", "연도별"], horizontal=True)
     mode = {"일별": "daily", "월별": "monthly", "연도별": "annual"}[mode_label]
@@ -540,8 +549,8 @@ if run_btn:
             progress_bar.progress(ratio, text=f"{cur} / {total} ({int(ratio * 100)}%)")
 
         def on_api_call():
-            new_count = increment_traffic(service_key)
-            traffic_placeholder.metric("오늘 사용한 트래픽", f"{new_count}/{DAILY_TRAFFIC_LIMIT}")
+            increment_traffic(service_key, mode)
+            render_traffic(traffic_placeholder, service_key)
 
         try:
             if mode in ("annual", "monthly"):

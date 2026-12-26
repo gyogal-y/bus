@@ -223,8 +223,7 @@ async function ensureProxySession() {
 
   const res = await fetch(`${PROXY_BASE_URL.replace(/\/+$/, "")}/session`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: turnstileToken }),
+    body: new URLSearchParams({ token: turnstileToken }),
     cache: "no-store",
   });
   const data = await res.json().catch(() => ({}));
@@ -448,6 +447,8 @@ async function fetchPage({
   };
   if (useOwn) {
     baseParams.serviceKey = normalizeServiceKey(serviceKey);
+  } else if (proxySessionToken) {
+    baseParams.st = proxySessionToken;
   }
   const params = new URLSearchParams(baseParams);
   const targetUrl = useOwn ? url : `${PROXY_BASE_URL.replace(/\/+$/, "")}/${mode}`;
@@ -460,14 +461,9 @@ async function fetchPage({
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const fetchHeaders = {};
-      if (!useOwn && proxySessionToken) {
-        fetchHeaders["X-Session-Token"] = proxySessionToken;
-      }
       const res = await fetch(fullUrl, {
         signal: controller.signal,
         cache: "no-store",
-        headers: fetchHeaders,
       });
       clearTimeout(timer);
       const text = await res.text();

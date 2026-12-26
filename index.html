@@ -245,6 +245,12 @@
       font-weight: 600;
       font-size: 15px;
     }
+    .modal-pinned {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      background: #fff;
+      flex-shrink: 0;
+    }
     .modal-body {
       padding: 16px 18px;
       overflow-y: auto;
@@ -373,6 +379,10 @@
           <input type="checkbox" id="useOwnKey" />
           <span>내 API키 사용하기</span>
         </label>
+        <div class="traffic-box" id="trafficBox" style="display: none;">
+          <strong>오늘 사용한 트래픽</strong>
+          일별 <code>0/1000</code> · 월별 <code>0/1000</code> · 연도별 <code>0/1000</code>
+        </div>
         <div id="ownKeyWrap" class="field" style="display: none;">
           <div class="field-row">
             <span class="field-label">API 키</span>
@@ -535,11 +545,14 @@
         <span>지역코드 목록</span>
         <button type="button" class="modal-close" data-close="regionModal">&times;</button>
       </div>
-      <div class="modal-body">
+      <div class="modal-pinned">
         <div class="field-row">
           <div class="code-preview" id="regionPreview"></div>
           <button type="button" class="btn" id="regionClearBtn">초기화</button>
           <button type="button" class="btn btn-primary" id="regionApplyBtn">적용</button>
+        </div>
+      </div>
+      <div class="modal-body">
         </div>
         <div class="field">
           <span class="field-label">시군구 검색</span>

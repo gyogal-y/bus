@@ -490,6 +490,15 @@ async function fetchPage({
       const data = JSON.parse(text);
 
       if (data && typeof data === "object") {
+        const oapi = data.OpenAPI_ServiceResponse && data.OpenAPI_ServiceResponse.cmmMsgHeader;
+        if (oapi && typeof oapi === "object") {
+          const rrc = String(oapi.returnReasonCode ?? "");
+          const omsg = `${oapi.errMsg ?? ""} ${oapi.returnAuthMsg ?? ""}`.toUpperCase();
+          if (rrc === "22" || omsg.includes("LIMITED_NUMBER_OF_SERVICE_REQUESTS")) {
+            throw new TrafficExceededError();
+          }
+        }
+
         const errInfo = data.Error || data.error;
         if (errInfo && typeof errInfo === "object") {
           const code = String(errInfo.code ?? "");
@@ -548,12 +557,13 @@ async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, sggList, rt
   const cached = await readBrowserCache(cacheUrl);
   if (cached) {
     onProgress(1, 1);
-    return { rawItems: cached.rawItems, meta: { dateVal, calcDays } };
+    return { rawItems: cached.rawItems, meta: { dateVal, calcDays }, failedCount: 0 };
   }
 
   await ensureProxySession();
 
   const rawItems = [];
+  let failedCount = 0;
   const totalTasks = sggList.length;
 
   for (let idx = 0; idx < totalTasks; idx++) {
@@ -564,7 +574,9 @@ async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, sggList, rt
       mode, timeoutMs: 90000,
     });
 
-    if (first) {
+    if (!first) {
+      failedCount++;
+    } else {
       const body = first.Response.body || {};
       const totalCount = Number(body.totalCount || 0);
       const numOfRows = Number(body.numOfRows || NUM_OF_ROWS);
@@ -577,6 +589,7 @@ async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, sggList, rt
             mode, timeoutMs: 90000,
           });
           if (pageData) allPages.push(extractItems(pageData.Response.body || {}));
+          else failedCount++;
         }
         for (const items of allPages) {
           for (const item of items) {
@@ -590,11 +603,11 @@ async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, sggList, rt
     onProgress(idx + 1, totalTasks);
   }
 
-  if (rawItems.length > 0) {
+  if (rawItems.length > 0 && failedCount === 0) {
     await writeBrowserCache(cacheUrl, rawItems);
   }
 
-  return { rawItems, meta: { dateVal, calcDays } };
+  return { rawItems, meta: { dateVal, calcDays }, failedCount };
 }
 
 function generateDates(startStr, endStr) {
@@ -657,13 +670,14 @@ async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includ
     onProgress(1, 1);
     const validSet = new Set(Array.isArray(cached.validDates) ? cached.validDates : []);
     const computed = applyDailyDayTypes(cached.rawItems, dates, validSet, includeNoData, extraHolidays);
-    return { rawItems: computed.rawItems, meta: { calcDayCounts: computed.calcDayCounts } };
+    return { rawItems: computed.rawItems, meta: { calcDayCounts: computed.calcDayCounts }, failedCount: 0 };
   }
 
   await ensureProxySession();
 
   const rawItems = [];
   const validDates = new Set();
+  let failedCount = 0;
   const totalSteps = dates.length * sggList.length;
   let completed = 0;
 
@@ -678,7 +692,9 @@ async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includ
         ctpvCd, sggCd, rteId, pageNo: 1, mode: "daily", timeoutMs: 45000,
       });
 
-      if (first) {
+      if (!first) {
+        failedCount++;
+      } else {
         const body = first.Response.body || {};
         const totalCount = Number(body.totalCount || 0);
         const numOfRows = Number(body.numOfRows || NUM_OF_ROWS);
@@ -691,6 +707,7 @@ async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includ
               ctpvCd, sggCd, rteId, pageNo: p, mode: "daily", timeoutMs: 45000,
             });
             if (pageData) allPages.push(extractItems(pageData.Response.body || {}));
+            else failedCount++;
           }
           for (const items of allPages) {
             if (items.length > 0) hasData = true;
@@ -709,12 +726,12 @@ async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includ
     if (hasData) validDates.add(ymd);
   }
 
-  if (rawItems.length > 0) {
+  if (rawItems.length > 0 && failedCount === 0) {
     await writeBrowserCache(cacheUrl, rawItems, { validDates: [...validDates] });
   }
 
   const computed = applyDailyDayTypes(rawItems, dates, validDates, includeNoData, extraHolidays);
-  return { rawItems: computed.rawItems, meta: { calcDayCounts: computed.calcDayCounts } };
+  return { rawItems: computed.rawItems, meta: { calcDayCounts: computed.calcDayCounts }, failedCount };
 }
 
 // --- Aggregation & Pivot ---
@@ -888,6 +905,7 @@ function renderResultTable() {
 
   const table = document.getElementById("resultTable");
   if (!rows.length) {
+    document.getElementById("toolbar").style.display = "none";
     document.getElementById("tableWrap").style.display = "none";
     return;
   }
@@ -1421,6 +1439,17 @@ document.addEventListener("DOMContentLoaded", () => {
         filename: `${fileTag}.xlsx`,
       };
       renderResultTable();
+
+      const failed = Number(result.failedCount || 0);
+      if (result.rawItems.length === 0) {
+        if (failed > 0) {
+          showError("공공데이터포털 서버 오류로 데이터를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        } else {
+          showError("조회된 데이터가 없습니다.");
+        }
+      } else if (failed > 0) {
+        showError(`일부 요청(${failed}건)이 서버 오류로 누락되었습니다.`);
+      }
     } catch (err) {
       if (err instanceof TrafficExceededError) {
         if (isUsingOwnKey()) {

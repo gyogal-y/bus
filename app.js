@@ -1178,23 +1178,61 @@ function setProgress(cur, total) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  // Populate month select (default 10월)
-  const monthSel = document.getElementById("monthlyMonth");
-  for (let m = 1; m <= 12; m++) {
-    const opt = document.createElement("option");
-    opt.value = String(m);
-    opt.textContent = String(m);
-    if (m === 10) opt.selected = true;
-    monthSel.appendChild(opt);
-  }
-
-  // Default daily dates (KST 09:00 update 기준 26일 전)
+  // Default daily / monthly / annual dates (KST 09:00 update 기준 26일 전)
   const kstNow = new Date(Date.now() + 9 * 60 * 60 * 1000);
   const offsetDays = kstNow.getUTCHours() < 9 ? 27 : 26;
   const targetKst = new Date(kstNow.getTime() - offsetDays * 86400000);
   const defaultDailyDate = targetKst.toISOString().slice(0, 10);
   document.getElementById("startDate").value = defaultDailyDate;
   document.getElementById("endDate").value = defaultDailyDate;
+
+  const latestY = targetKst.getUTCFullYear();
+  const latestM = targetKst.getUTCMonth() + 1;
+  const latestD = targetKst.getUTCDate();
+  const lastDayOfLatestMonth = getDefaultDays("monthly", latestY, latestM);
+
+  let defaultMonthlyYear = latestY;
+  let defaultMonthlyMonth = latestM;
+  if (latestD < lastDayOfLatestMonth) {
+    defaultMonthlyMonth -= 1;
+    if (defaultMonthlyMonth < 1) {
+      defaultMonthlyMonth = 12;
+      defaultMonthlyYear -= 1;
+    }
+  }
+  defaultMonthlyYear = Math.max(2024, defaultMonthlyYear);
+
+  const defaultAnnualYear = Math.max(
+    2024,
+    (latestM === 12 && latestD === 31) ? latestY : latestY - 1
+  );
+
+  // Populate month select & apply default year/month/days
+  const monthSel = document.getElementById("monthlyMonth");
+  for (let m = 1; m <= 12; m++) {
+    const opt = document.createElement("option");
+    opt.value = String(m);
+    opt.textContent = String(m);
+    if (m === defaultMonthlyMonth) opt.selected = true;
+    monthSel.appendChild(opt);
+  }
+  const monthlyYearEl = document.getElementById("monthlyYear");
+  if (defaultMonthlyYear > Number(monthlyYearEl.max || 2030)) {
+    monthlyYearEl.max = String(defaultMonthlyYear);
+  }
+  monthlyYearEl.value = String(defaultMonthlyYear);
+  document.getElementById("monthlyDays").value = String(
+    getDefaultDays("monthly", defaultMonthlyYear, defaultMonthlyMonth)
+  );
+
+  const annualYearEl = document.getElementById("annualYear");
+  if (defaultAnnualYear > Number(annualYearEl.max || 2030)) {
+    annualYearEl.max = String(defaultAnnualYear);
+  }
+  annualYearEl.value = String(defaultAnnualYear);
+  document.getElementById("annualDays").value = String(
+    getDefaultDays("annual", defaultAnnualYear)
+  );
 
   // Build region accordions
   buildRegionAccordions(document.getElementById("regionTabCurr"), CURRENT_REGIONS);

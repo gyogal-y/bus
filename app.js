@@ -1051,7 +1051,7 @@ function renderRouteSearch(keyword) {
   const top = scored.slice(0, 200);
 
   tbody.innerHTML = top.map(({ r }) => `
-    <tr data-id="${escapeHtml(r["노선아이디"])}">
+    <tr data-id="${escapeHtml(r["노선아이디"])}" data-no="${escapeHtml(r["노선번호"])}" data-nm="${escapeHtml(r["노선명"])}">
       <td>${escapeHtml(r["노선아이디"])}</td>
       <td>${escapeHtml(r["노선번호"])}</td>
       <td>${escapeHtml(r["노선명"])}</td>
@@ -1292,7 +1292,11 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("routeResultBody").addEventListener("click", e => {
     const tr = e.target.closest("tr");
     if (!tr || !tr.dataset.id) return;
-    document.getElementById("routeIdInput").value = tr.dataset.id;
+    const label = [tr.dataset.id, tr.dataset.no, tr.dataset.nm]
+      .map(v => (v || "").trim())
+      .filter(Boolean)
+      .join(" ");
+    document.getElementById("routeIdInput").value = label;
     document.getElementById("routeModal").classList.remove("open");
   });
 
@@ -1330,7 +1334,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const serviceKey = document.getElementById("apiKeyInput").value;
     const mode = getSelectedMode();
-    const rteId = document.getElementById("routeIdInput").value.trim();
+    const rteId = document.getElementById("routeIdInput").value.trim().split(/\s+/)[0] || "";
     const sggList = parseCodes(document.getElementById("sggInput").value);
 
     if ((isUsingOwnKey() && !serviceKey.trim()) || !rteId || !sggList.length) return;

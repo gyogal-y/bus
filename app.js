@@ -4,9 +4,18 @@ const URLS = {
   daily: "https://apis.data.go.kr/1613000/RoutebyStopTripVolume/getDailyRoutebyStopTripVolume",
 };
 
+// Cloudflare Workers 프록시 주소 (배포 후 발급된 workers.dev 주소로 교체)
+const PROXY_BASE_URL = "https://bus-api-proxy.gyogael.workers.dev";
+// Cloudflare Turnstile 사이트 키 (Turnstile 위젯 생성 후 발급된 Site Key로 교체)
+const TURNSTILE_SITE_KEY = "0x4AAAAAAHCgzjRQkl5MGszv";
+
 const NUM_OF_ROWS = 1000;
 const MAX_DAILY_RANGE = 31;
-const DAILY_TRAFFIC_LIMIT = 1000;
+const OWN_KEY_TRAFFIC_LIMIT = 1000;
+const BROWSER_CACHE_NAME = "bus-viewer-cache-v1";
+const BROWSER_CACHE_TTL_MS = 60 * 60 * 1000; // 1시간
+const BROWSER_CACHE_MAX_ENTRIES = 20;
+
 const TIME_ZONES = [
   ...Array.from({ length: 20 }, (_, i) => String(i + 4).padStart(2, "0")),
   ...Array.from({ length: 4 }, (_, i) => String(i).padStart(2, "0")),
@@ -19,11 +28,29 @@ class TrafficExceededError extends Error {
   }
 }
 
+class RateLimitedError extends Error {
+  constructor(msg) {
+    super(msg || "Rate limited");
+    this.name = "RateLimitedError";
+  }
+}
+
+class BotCheckError extends Error {
+  constructor(msg) {
+    super(msg || "Bot check required");
+    this.name = "BotCheckError";
+  }
+}
+
 let stationLookup = null;
 let routeList = [];
 let dialogCodes = [];
 let lastResult = null;
 let isRunning = false;
+let proxySessionToken = "";
+let proxySessionExpiresAt = 0;
+let turnstileWidgetId = null;
+let turnstileToken = "";
 
 // --- Utilities ---
 function normalizeServiceKey(key) {
@@ -69,7 +96,155 @@ function simpleHash(str) {
   return (h >>> 0).toString(16);
 }
 
-// --- Traffic Counter (localStorage, KST midnight reset) ---
+function isProxyConfigured() {
+  return (
+    typeof PROXY_BASE_URL === "string" &&
+    PROXY_BASE_URL.startsWith("https://") &&
+    !PROXY_BASE_URL.includes("YOUR_WORKER_NAME")
+  );
+}
+
+function isTurnstileConfigured() {
+  return (
+    typeof TURNSTILE_SITE_KEY === "string" &&
+    TURNSTILE_SITE_KEY.trim().length > 0 &&
+    !TURNSTILE_SITE_KEY.includes("YOUR_TURNSTILE_SITE_KEY")
+  );
+}
+
+// --- Browser 1-Hour Result Cache (Cache API, 키/토큰 미포함) ---
+function buildBrowserCacheUrl(mode, rteId, sggList, periodKey) {
+  const sortedSgg = [...sggList].map(String).sort().join(",");
+  const params = new URLSearchParams({
+    rte: String(rteId),
+    sgg: sortedSgg,
+    p: String(periodKey),
+  });
+  return `https://bus-viewer.local/cache/${mode}?${params.toString()}`;
+}
+
+async function readBrowserCache(cacheUrl) {
+  if (typeof window === "undefined" || !("caches" in window)) return null;
+  try {
+    const cache = await caches.open(BROWSER_CACHE_NAME);
+    const res = await cache.match(cacheUrl);
+    if (!res) return null;
+    const payload = await res.json();
+    if (
+      !payload ||
+      typeof payload.cachedAt !== "number" ||
+      !Array.isArray(payload.rawItems)
+    ) {
+      await cache.delete(cacheUrl);
+      return null;
+    }
+    if (Date.now() - payload.cachedAt > BROWSER_CACHE_TTL_MS) {
+      await cache.delete(cacheUrl);
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+async function writeBrowserCache(cacheUrl, rawItems, extra = {}) {
+  if (typeof window === "undefined" || !("caches" in window)) return;
+  try {
+    const cache = await caches.open(BROWSER_CACHE_NAME);
+    const payload = {
+      cachedAt: Date.now(),
+      rawItems,
+      ...extra,
+    };
+    const res = new Response(JSON.stringify(payload), {
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    });
+    await cache.put(cacheUrl, res);
+
+    // 만료 항목 및 최대 보관 개수(20건) 정리
+    const keys = await cache.keys();
+    if (keys.length > BROWSER_CACHE_MAX_ENTRIES) {
+      const metas = [];
+      for (const req of keys) {
+        const matched = await cache.match(req);
+        if (!matched) continue;
+        const data = await matched.json().catch(() => null);
+        const ts = data && typeof data.cachedAt === "number" ? data.cachedAt : 0;
+        if (!ts || Date.now() - ts > BROWSER_CACHE_TTL_MS) {
+          await cache.delete(req);
+        } else {
+          metas.push({ req, ts });
+        }
+      }
+      if (metas.length > BROWSER_CACHE_MAX_ENTRIES) {
+        metas.sort((a, b) => a.ts - b.ts);
+        const removeCount = metas.length - BROWSER_CACHE_MAX_ENTRIES;
+        for (let i = 0; i < removeCount; i++) {
+          await cache.delete(metas[i].req);
+        }
+      }
+    }
+  } catch {}
+}
+
+// --- Turnstile & Proxy Session ---
+function mountTurnstileIfNeeded() {
+  const wrap = document.getElementById("turnstileWrap");
+  if (!wrap) return;
+  if (isUsingOwnKey() || !isTurnstileConfigured()) {
+    wrap.style.display = "none";
+    return;
+  }
+  wrap.style.display = "block";
+  if (turnstileWidgetId !== null) return;
+  if (typeof window.turnstile === "undefined") {
+    setTimeout(mountTurnstileIfNeeded, 300);
+    return;
+  }
+  turnstileWidgetId = window.turnstile.render("#turnstileWidget", {
+    sitekey: TURNSTILE_SITE_KEY,
+    theme: "light",
+    size: "flexible",
+    callback: token => { turnstileToken = token || ""; },
+    "expired-callback": () => { turnstileToken = ""; },
+    "error-callback": () => { turnstileToken = ""; },
+  });
+}
+
+async function ensureProxySession() {
+  if (isUsingOwnKey() || !isProxyConfigured() || !isTurnstileConfigured()) return;
+  if (proxySessionToken && Date.now() < proxySessionExpiresAt - 30000) return;
+
+  if (!turnstileToken && typeof window.turnstile !== "undefined" && turnstileWidgetId !== null) {
+    turnstileToken = window.turnstile.getResponse(turnstileWidgetId) || "";
+  }
+  if (!turnstileToken) {
+    throw new BotCheckError("보안 확인을 완료한 뒤 다시 조회해 주세요.");
+  }
+
+  const res = await fetch(`${PROXY_BASE_URL.replace(/\/+$/, "")}/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: turnstileToken }),
+    cache: "no-store",
+  });
+  const data = await res.json().catch(() => ({}));
+  turnstileToken = "";
+  if (typeof window.turnstile !== "undefined" && turnstileWidgetId !== null) {
+    window.turnstile.reset(turnstileWidgetId);
+  }
+  if (res.status === 429) {
+    throw new RateLimitedError("짧은 시간에 너무 많은 요청이 발생했습니다. 잠시 후 다시 시도해 주세요.");
+  }
+  if (!res.ok || !data.token) {
+    throw new BotCheckError("보안 확인에 실패했습니다. 잠시 후 다시 시도해 주세요.");
+  }
+  proxySessionToken = data.token;
+  proxySessionExpiresAt = Number(data.expiresAt) || (Date.now() + 14 * 60 * 1000);
+}
+
+// --- Traffic Counter (개인 API키 전용, localStorage, KST 자정 초기화) ---
 const TRAFFIC_STORAGE_KEY = "bus_trip_traffic_v1";
 
 function loadTrafficStore() {
@@ -87,14 +262,19 @@ function saveTrafficStore(store) {
   } catch {}
 }
 
-function getTrafficCount(serviceKey, mode) {
-  if (!serviceKey.trim()) return 0;
+function isUsingOwnKey() {
+  const el = document.getElementById("useOwnKey");
+  return !!(el && el.checked);
+}
+
+function getOwnTrafficCount(serviceKey, mode) {
   const store = loadTrafficStore();
+  if (!serviceKey.trim()) return 0;
   const kh = simpleHash(normalizeServiceKey(serviceKey));
   return store.counts[`${kh}_${mode}`] || 0;
 }
 
-function incrementTraffic(serviceKey, mode) {
+function incrementOwnTraffic(serviceKey, mode) {
   const store = loadTrafficStore();
   const kh = simpleHash(normalizeServiceKey(serviceKey));
   const k = `${kh}_${mode}`;
@@ -104,15 +284,21 @@ function incrementTraffic(serviceKey, mode) {
 }
 
 function renderTraffic() {
+  const box = document.getElementById("trafficBox");
+  if (!isUsingOwnKey()) {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "block";
   const key = document.getElementById("apiKeyInput").value;
-  const d = getTrafficCount(key, "daily");
-  const m = getTrafficCount(key, "monthly");
-  const a = getTrafficCount(key, "annual");
-  document.getElementById("trafficBox").innerHTML =
+  const d = getOwnTrafficCount(key, "daily");
+  const m = getOwnTrafficCount(key, "monthly");
+  const a = getOwnTrafficCount(key, "annual");
+  box.innerHTML =
     `<strong>오늘 사용한 트래픽</strong>` +
-    `일별 <code>${d}/${DAILY_TRAFFIC_LIMIT}</code> · ` +
-    `월별 <code>${m}/${DAILY_TRAFFIC_LIMIT}</code> · ` +
-    `연도별 <code>${a}/${DAILY_TRAFFIC_LIMIT}</code>`;
+    `일별 <code>${d}/${OWN_KEY_TRAFFIC_LIMIT}</code> · ` +
+    `월별 <code>${m}/${OWN_KEY_TRAFFIC_LIMIT}</code> · ` +
+    `연도별 <code>${a}/${OWN_KEY_TRAFFIC_LIMIT}</code>`;
 }
 
 // --- Gzip CSV Loading ---
@@ -252,8 +438,8 @@ async function fetchPage({
   url, serviceKey, dateParamName, dateValue, ctpvCd, sggCd, rteId, pageNo,
   mode, maxRetries = 3, timeoutMs = 45000,
 }) {
-  const params = new URLSearchParams({
-    serviceKey: normalizeServiceKey(serviceKey),
+  const useOwn = isUsingOwnKey();
+  const baseParams = {
     pageNo: String(pageNo),
     numOfRows: String(NUM_OF_ROWS),
     [dateParamName]: String(dateValue),
@@ -261,18 +447,49 @@ async function fetchPage({
     sgg_cd: String(sggCd),
     rte_id: String(rteId),
     dataType: "JSON",
-  });
-  const fullUrl = `${url}?${params.toString()}`;
+  };
+  if (useOwn) {
+    baseParams.serviceKey = normalizeServiceKey(serviceKey);
+  }
+  const params = new URLSearchParams(baseParams);
+  const targetUrl = useOwn ? url : `${PROXY_BASE_URL.replace(/\/+$/, "")}/${mode}`;
+  const fullUrl = `${targetUrl}?${params.toString()}`;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    incrementTraffic(serviceKey, mode);
+    if (useOwn) {
+      incrementOwnTraffic(serviceKey, mode);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(fullUrl, { signal: controller.signal });
+      const fetchHeaders = {};
+      if (!useOwn && proxySessionToken) {
+        fetchHeaders["X-Session-Token"] = proxySessionToken;
+      }
+      const res = await fetch(fullUrl, {
+        signal: controller.signal,
+        cache: "no-store",
+        headers: fetchHeaders,
+      });
       clearTimeout(timer);
       const text = await res.text();
-      if (res.status === 429 || isTrafficExceededText(text)) {
+      if (res.status === 401) {
+        proxySessionToken = "";
+        proxySessionExpiresAt = 0;
+        throw new BotCheckError("보안 세션이 만료되었습니다. 다시 조회해 주세요.");
+      }
+      if (res.status === 429) {
+        let errCode = "";
+        try {
+          const errObj = JSON.parse(text);
+          errCode = String((errObj && errObj.Error && errObj.Error.code) || "");
+        } catch {}
+        if (errCode === "RATE_LIMITED") {
+          throw new RateLimitedError("짧은 시간에 너무 많은 요청이 발생했습니다. 잠시 후 다시 시도해 주세요.");
+        }
+        throw new TrafficExceededError();
+      }
+      if (isTrafficExceededText(text)) {
         throw new TrafficExceededError();
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -310,7 +527,11 @@ async function fetchPage({
       throw new Error("Unexpected response");
     } catch (err) {
       clearTimeout(timer);
-      if (err instanceof TrafficExceededError) throw err;
+      if (
+        err instanceof TrafficExceededError ||
+        err instanceof RateLimitedError ||
+        err instanceof BotCheckError
+      ) throw err;
       if (attempt < maxRetries) {
         await sleep(2000 * attempt);
       } else {
@@ -327,6 +548,16 @@ async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, sggList, rt
   const dateVal = mode === "annual" ? String(year) : `${year}${String(month).padStart(2, "0")}`;
   const defaultDays = getDefaultDays(mode, year, month);
   const calcDays = divisorDays > 0 ? divisorDays : defaultDays;
+
+  // 1시간 브라우저 캐시 확인
+  const cacheUrl = buildBrowserCacheUrl(mode, rteId, sggList, dateVal);
+  const cached = await readBrowserCache(cacheUrl);
+  if (cached) {
+    onProgress(1, 1);
+    return { rawItems: cached.rawItems, meta: { dateVal, calcDays } };
+  }
+
+  await ensureProxySession();
 
   const rawItems = [];
   const totalTasks = sggList.length;
@@ -365,6 +596,10 @@ async function fetchAnnualOrMonthly({ mode, serviceKey, year, month, sggList, rt
     onProgress(idx + 1, totalTasks);
   }
 
+  if (rawItems.length > 0) {
+    await writeBrowserCache(cacheUrl, rawItems);
+  }
+
   return { rawItems, meta: { dateVal, calcDays } };
 }
 
@@ -385,12 +620,11 @@ function generateDates(startStr, endStr) {
   return dates;
 }
 
-async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includeNoData, extraHolidays, onProgress }) {
-  const dates = generateDates(startStr, endStr);
+function applyDailyDayTypes(rawItems, dates, validDateSet, includeNoData, extraHolidays) {
   const extraSet = new Set(extraHolidays);
-
   const dayCounts = { all: dates.length, weekday: 0, sat: 0, holiday: 0 };
   const dateTypeMap = new Map();
+
   for (const { ymd, dow } of dates) {
     let dt = "weekday";
     if (extraSet.has(ymd) || KR_HOLIDAYS.has(ymd) || dow === 0) dt = "holiday";
@@ -399,13 +633,47 @@ async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includ
     dayCounts[dt]++;
   }
 
+  const taggedItems = rawItems.map(item => {
+    const ymd = String(item._ymd || item.opr_ymd || "").trim();
+    return {
+      ...item,
+      _day_type: dateTypeMap.get(ymd) || "weekday",
+    };
+  });
+
+  let calcDayCounts = dayCounts;
+  if (!includeNoData) {
+    calcDayCounts = { all: validDateSet.size, weekday: 0, sat: 0, holiday: 0 };
+    for (const d of validDateSet) {
+      const dt = dateTypeMap.get(d);
+      if (dt) calcDayCounts[dt]++;
+    }
+  }
+
+  return { rawItems: taggedItems, calcDayCounts };
+}
+
+async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includeNoData, extraHolidays, onProgress }) {
+  const dates = generateDates(startStr, endStr);
+
+  // 1시간 브라우저 캐시 확인 (공휴일 추가/데이터 없는 날짜 포함 옵션은 캐시 데이터로 즉시 재계산)
+  const cacheUrl = buildBrowserCacheUrl("daily", rteId, sggList, `${startStr}_${endStr}`);
+  const cached = await readBrowserCache(cacheUrl);
+  if (cached) {
+    onProgress(1, 1);
+    const validSet = new Set(Array.isArray(cached.validDates) ? cached.validDates : []);
+    const computed = applyDailyDayTypes(cached.rawItems, dates, validSet, includeNoData, extraHolidays);
+    return { rawItems: computed.rawItems, meta: { calcDayCounts: computed.calcDayCounts } };
+  }
+
+  await ensureProxySession();
+
   const rawItems = [];
   const validDates = new Set();
   const totalSteps = dates.length * sggList.length;
   let completed = 0;
 
   for (const { ymd } of dates) {
-    const dayType = dateTypeMap.get(ymd);
     let hasData = false;
 
     for (const sggRaw of sggList) {
@@ -435,7 +703,7 @@ async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includ
             for (const item of items) {
               const enriched = { ...item };
               enriched.sttn_nm = resolveStationName(item.sttn_nm, sggCd, ctpvCd, item.sttn_id);
-              enriched._day_type = dayType;
+              enriched._ymd = ymd;
               rawItems.push(enriched);
             }
           }
@@ -447,13 +715,12 @@ async function fetchDaily({ serviceKey, startStr, endStr, sggList, rteId, includ
     if (hasData) validDates.add(ymd);
   }
 
-  let calcDayCounts = dayCounts;
-  if (!includeNoData) {
-    calcDayCounts = { all: validDates.size, weekday: 0, sat: 0, holiday: 0 };
-    for (const d of validDates) calcDayCounts[dateTypeMap.get(d)]++;
+  if (rawItems.length > 0) {
+    await writeBrowserCache(cacheUrl, rawItems, { validDates: [...validDates] });
   }
 
-  return { rawItems, meta: { calcDayCounts } };
+  const computed = applyDailyDayTypes(rawItems, dates, validDates, includeNoData, extraHolidays);
+  return { rawItems: computed.rawItems, meta: { calcDayCounts: computed.calcDayCounts } };
 }
 
 // --- Aggregation & Pivot ---
@@ -612,7 +879,8 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function renderResultTable() {
@@ -633,8 +901,7 @@ function renderResultTable() {
   const mergeCols = new Set(["정류장 코드", "정류장 순번", "정류장 명칭"]);
   const numSet = new Set(numericCols);
 
-  // Precompute rowspans when useUserType is true
-  const spanMap = new Map(); // rowIndex -> rowspan (0 means skip)
+  const spanMap = new Map();
   if (useUserType) {
     let i = 0;
     while (i < rows.length) {
@@ -675,9 +942,17 @@ function renderResultTable() {
   document.getElementById("tableWrap").style.display = "block";
 }
 
-// --- Excel Download (ExcelJS) ---
+// --- Excel Download (ExcelJS + 수식 인젝션 방어) ---
 function pxToExcelWidth(px) {
   return Math.round(((px - 5) / 8) * 100) / 100;
+}
+
+function safeExcelCell(val) {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string" && /^[=+\-@\t\r]/.test(val)) {
+    return `'${val}`;
+  }
+  return val;
 }
 
 async function downloadExcel() {
@@ -687,12 +962,11 @@ async function downloadExcel() {
   const ws = wb.addWorksheet("집계결과");
 
   ws.addRow(columns);
-  const numSet = new Set(numericCols);
   const colIndexMap = {};
   columns.forEach((c, idx) => { colIndexMap[c] = idx + 1; });
 
   for (const r of rows) {
-    const rowVals = columns.map(c => (r[c] === null || r[c] === undefined ? "" : r[c]));
+    const rowVals = columns.map(c => safeExcelCell(r[c]));
     const added = ws.addRow(rowVals);
     for (const col of numericCols) {
       const cell = added.getCell(colIndexMap[col]);
@@ -730,13 +1004,12 @@ async function downloadExcel() {
     ws.getColumn(colIndexMap["이용자 유형"]).width = pxToExcelWidth(170);
   }
 
-  // Raw data sheet
   if (lastResult.rawItems.length > 0) {
     const rawWs = wb.addWorksheet("원본데이터");
-    const rawCols = Object.keys(lastResult.rawItems[0]).filter(k => k !== "_day_type");
+    const rawCols = Object.keys(lastResult.rawItems[0]).filter(k => k !== "_day_type" && k !== "_ymd");
     rawWs.addRow(rawCols);
     for (const item of lastResult.rawItems) {
-      rawWs.addRow(rawCols.map(k => item[k] ?? ""));
+      rawWs.addRow(rawCols.map(k => safeExcelCell(item[k])));
     }
   }
 
@@ -942,6 +1215,26 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("monthlyYear").addEventListener("change", syncMonthlyDays);
   document.getElementById("monthlyMonth").addEventListener("change", syncMonthlyDays);
 
+  // 연도별/월별 기준 일수 변경 시 API 재호출 없이 즉시 일평균 재계산
+  const recalcAnnualDays = e => {
+    const val = Number(e.target.value);
+    if (lastResult && lastResult.mode === "annual" && Number.isFinite(val) && val > 0) {
+      lastResult.meta.calcDays = val;
+      renderResultTable();
+    }
+  };
+  const recalcMonthlyDays = e => {
+    const val = Number(e.target.value);
+    if (lastResult && lastResult.mode === "monthly" && Number.isFinite(val) && val > 0) {
+      lastResult.meta.calcDays = val;
+      renderResultTable();
+    }
+  };
+  document.getElementById("annualDays").addEventListener("input", recalcAnnualDays);
+  document.getElementById("annualDays").addEventListener("change", recalcAnnualDays);
+  document.getElementById("monthlyDays").addEventListener("input", recalcMonthlyDays);
+  document.getElementById("monthlyDays").addEventListener("change", recalcMonthlyDays);
+
   // Mode toggle
   document.querySelectorAll('input[name="mode"]').forEach(el => {
     el.addEventListener("change", updateModeVisibility);
@@ -960,8 +1253,15 @@ document.addEventListener("DOMContentLoaded", () => {
       btn.textContent = "표시";
     }
   });
+  const syncOwnKeyUI = () => {
+    const own = isUsingOwnKey();
+    document.getElementById("ownKeyWrap").style.display = own ? "flex" : "none";
+    renderTraffic();
+    mountTurnstileIfNeeded();
+  };
+  document.getElementById("useOwnKey").addEventListener("change", syncOwnKeyUI);
   document.getElementById("apiKeyInput").addEventListener("input", renderTraffic);
-  renderTraffic();
+  syncOwnKeyUI();
 
   // Modal open/close
   document.getElementById("openRouteBtn").addEventListener("click", () => {
@@ -1033,7 +1333,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const rteId = document.getElementById("routeIdInput").value.trim();
     const sggList = parseCodes(document.getElementById("sggInput").value);
 
-    if (!serviceKey.trim() || !rteId || !sggList.length) return;
+    if ((isUsingOwnKey() && !serviceKey.trim()) || !rteId || !sggList.length) return;
 
     let startStr = "";
     let endStr = "";
@@ -1087,7 +1387,13 @@ document.addEventListener("DOMContentLoaded", () => {
       renderResultTable();
     } catch (err) {
       if (err instanceof TrafficExceededError) {
-        showError("오늘의 트래픽을 전부 소진하였습니다.");
+        if (isUsingOwnKey()) {
+          showError("오늘의 트래픽을 전부 소진하였습니다. 내일 다시 시도하십시오.");
+        } else {
+          showError("API키가 소진되었습니다. 내일 다시 시도하거나 발급한 내 API키를 사용해주세요.");
+        }
+      } else if (err instanceof RateLimitedError || err instanceof BotCheckError) {
+        showError(err.message);
       }
     } finally {
       isRunning = false;

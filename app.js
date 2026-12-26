@@ -4,9 +4,7 @@ const URLS = {
   daily: "https://apis.data.go.kr/1613000/RoutebyStopTripVolume/getDailyRoutebyStopTripVolume",
 };
 
-// Cloudflare Workers 프록시 주소 (배포 후 발급된 workers.dev 주소로 교체)
 const PROXY_BASE_URL = "https://bus-api-proxy.gyogael.workers.dev";
-// Cloudflare Turnstile 사이트 키 (Turnstile 위젯 생성 후 발급된 Site Key로 교체)
 const TURNSTILE_SITE_KEY = "0x4AAAAAAHCgzjRQkl5MGszv";
 
 const NUM_OF_ROWS = 1000;

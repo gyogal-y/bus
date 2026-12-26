@@ -1467,4 +1467,223 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   loadReferenceData();
+  recordVisitOncePerDay();
+  initAdminStats();
 });
+
+// --- Visitor Counter & Admin-Only Stats ---
+const VISIT_DATE_STORAGE_KEY = "bus_visited_dt";
+const ADMIN_PW_STORAGE_KEY = "bus_admin_pw";
+
+async function recordVisitOncePerDay() {
+  if (!isProxyConfigured()) return;
+  const today = todayKstString();
+  try {
+    if (localStorage.getItem(VISIT_DATE_STORAGE_KEY) === today) return;
+  } catch {}
+  try {
+    const res = await fetch(`${PROXY_BASE_URL.replace(/\/+$/, "")}/visit`, { method: "POST" });
+    if (res.ok) {
+      try { localStorage.setItem(VISIT_DATE_STORAGE_KEY, today); } catch {}
+    }
+  } catch {}
+}
+
+async function fetchAdminStats(password) {
+  const res = await fetch(`${PROXY_BASE_URL.replace(/\/+$/, "")}/admin/stats`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ password }).toString(),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+function getOrCreateAdminBox() {
+  let box = document.getElementById("adminStatsBox");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "adminStatsBox";
+    box.className = "traffic-box";
+    const sidebar = document.querySelector(".sidebar");
+    if (sidebar) sidebar.appendChild(box);
+  }
+  box.style.display = "block";
+  return box;
+}
+
+function removeAdminBox() {
+  const box = document.getElementById("adminStatsBox");
+  if (box) box.remove();
+}
+
+function renderAdminStatsBox(data) {
+  const box = getOrCreateAdminBox();
+  box.innerHTML = "";
+
+  const title = document.createElement("strong");
+  title.textContent = "방문자 통계 (관리자)";
+  box.appendChild(title);
+
+  const line = document.createElement("div");
+  const todayCode = document.createElement("code");
+  todayCode.textContent = Number(data.today || 0).toLocaleString();
+  const totalCode = document.createElement("code");
+  totalCode.textContent = Number(data.total || 0).toLocaleString();
+  line.append("오늘 ", todayCode, "명 · 전체 ", totalCode, "명");
+  box.appendChild(line);
+
+  const btnRow = document.createElement("div");
+  btnRow.style.cssText = "display:flex;gap:6px;margin-top:8px;";
+
+  const refreshBtn = document.createElement("button");
+  refreshBtn.type = "button";
+  refreshBtn.className = "btn";
+  refreshBtn.style.cssText = "flex:1;padding:4px 8px;font-size:12px;";
+  refreshBtn.textContent = "새로고침";
+  refreshBtn.addEventListener("click", async () => {
+    let pw = "";
+    try { pw = localStorage.getItem(ADMIN_PW_STORAGE_KEY) || ""; } catch {}
+    if (!pw) return;
+    refreshBtn.disabled = true;
+    try {
+      const res = await fetchAdminStats(pw);
+      if (res.ok) renderAdminStatsBox(res.data);
+    } finally {
+      refreshBtn.disabled = false;
+    }
+  });
+
+  const logoutBtn = document.createElement("button");
+  logoutBtn.type = "button";
+  logoutBtn.className = "btn";
+  logoutBtn.style.cssText = "flex:1;padding:4px 8px;font-size:12px;";
+  logoutBtn.textContent = "로그아웃";
+  logoutBtn.addEventListener("click", () => {
+    try { localStorage.removeItem(ADMIN_PW_STORAGE_KEY); } catch {}
+    removeAdminBox();
+  });
+
+  btnRow.append(refreshBtn, logoutBtn);
+  box.appendChild(btnRow);
+}
+
+function renderAdminLoginBox() {
+  const box = getOrCreateAdminBox();
+  box.innerHTML = "";
+
+  const title = document.createElement("strong");
+  title.textContent = "관리자 인증";
+  box.appendChild(title);
+
+  const input = document.createElement("input");
+  input.type = "password";
+  input.placeholder = "관리자 암호 입력";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.style.cssText = "margin-top:6px;padding:6px 8px;font-size:13px;";
+  box.appendChild(input);
+
+  const msg = document.createElement("div");
+  msg.style.cssText = "color:#b91c1c;font-size:12px;margin-top:4px;display:none;";
+  box.appendChild(msg);
+
+  const btnRow = document.createElement("div");
+  btnRow.style.cssText = "display:flex;gap:6px;margin-top:8px;";
+
+  const submitBtn = document.createElement("button");
+  submitBtn.type = "button";
+  submitBtn.className = "btn btn-primary";
+  submitBtn.style.cssText = "flex:1;padding:5px 8px;font-size:12px;";
+  submitBtn.textContent = "확인";
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn";
+  closeBtn.style.cssText = "flex:1;padding:5px 8px;font-size:12px;";
+  closeBtn.textContent = "닫기";
+
+  const clearHash = () => {
+    if (location.hash === "#admin") {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+  };
+
+  const doLogin = async () => {
+    const pw = input.value.trim();
+    if (!pw) return;
+    submitBtn.disabled = true;
+    msg.style.display = "none";
+    try {
+      const res = await fetchAdminStats(pw);
+      if (res.ok) {
+        try { localStorage.setItem(ADMIN_PW_STORAGE_KEY, pw); } catch {}
+        clearHash();
+        renderAdminStatsBox(res.data);
+      } else if (res.status === 403) {
+        msg.textContent = "암호가 올바르지 않습니다.";
+        msg.style.display = "block";
+      } else if (res.status === 429) {
+        msg.textContent = "잠시 후 다시 시도해 주세요.";
+        msg.style.display = "block";
+      } else {
+        msg.textContent = "통계를 불러오지 못했습니다.";
+        msg.style.display = "block";
+      }
+    } catch {
+      msg.textContent = "서버와 통신하지 못했습니다.";
+      msg.style.display = "block";
+    } finally {
+      submitBtn.disabled = false;
+    }
+  };
+
+  submitBtn.addEventListener("click", doLogin);
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter") doLogin();
+  });
+  closeBtn.addEventListener("click", () => {
+    clearHash();
+    removeAdminBox();
+  });
+
+  btnRow.append(submitBtn, closeBtn);
+  box.appendChild(btnRow);
+  input.focus();
+}
+
+async function initAdminStats() {
+  if (!isProxyConfigured()) return;
+
+  const checkAdmin = async () => {
+    let savedPw = "";
+    try { savedPw = localStorage.getItem(ADMIN_PW_STORAGE_KEY) || ""; } catch {}
+
+    if (savedPw) {
+      try {
+        const res = await fetchAdminStats(savedPw);
+        if (res.ok) {
+          if (location.hash === "#admin") {
+            history.replaceState(null, "", location.pathname + location.search);
+          }
+          renderAdminStatsBox(res.data);
+          return;
+        }
+        if (res.status === 403) {
+          try { localStorage.removeItem(ADMIN_PW_STORAGE_KEY); } catch {}
+        }
+      } catch {
+        return;
+      }
+    }
+
+    if (location.hash === "#admin") {
+      renderAdminLoginBox();
+    }
+  };
+
+  await checkAdmin();
+  window.addEventListener("hashchange", () => {
+    if (location.hash === "#admin") checkAdmin();
+  });
+}

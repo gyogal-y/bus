@@ -1,4 +1,4 @@
-<!DOCTYPE html><!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
@@ -214,7 +214,6 @@
     table.result-table td.ctr { text-align: center; }
     table.result-table tr.total-row td { background: #fafafa; font-weight: 600; }
 
-    /* Modals */
     .modal-backdrop {
       display: none;
       position: fixed;
@@ -244,6 +243,7 @@
       align-items: center;
       font-weight: 600;
       font-size: 15px;
+      flex-shrink: 0;
     }
     .modal-pinned {
       padding: 12px 18px;
@@ -252,6 +252,8 @@
       flex-shrink: 0;
     }
     .modal-body {
+      flex: 1;
+      min-height: 0;
       padding: 16px 18px;
       overflow-y: auto;
       display: flex;
@@ -369,11 +371,6 @@
         <a class="field-link" href="https://gall.dcinside.com/mgallery/board/view/?id=transit&no=975986" target="_blank" rel="noopener noreferrer" style="font-size: 13px; font-weight: 600;">이용 방법 및 문의</a> <span style="font-size: 12px; color: var(--muted);">(클릭)</span>
       </div>
 
-      <div class="traffic-box" id="trafficBox" style="display: none;">
-        <strong>오늘 사용한 트래픽</strong>
-        일별 <code>0/1000</code> · 월별 <code>0/1000</code> · 연도별 <code>0/1000</code>
-      </div>
-
       <div class="field">
         <label class="check-label">
           <input type="checkbox" id="useOwnKey" />
@@ -420,7 +417,6 @@
         <textarea id="sggInput"></textarea>
       </div>
 
-      <!-- 연도별 옵션 -->
       <div id="annualOptions" class="field" style="display: none;">
         <div class="field">
           <span class="field-label">연도</span>
@@ -432,7 +428,6 @@
         </div>
       </div>
 
-      <!-- 월별 옵션 -->
       <div id="monthlyOptions" class="field" style="display: none;">
         <div class="grid-2">
           <div class="field">
@@ -450,7 +445,6 @@
         </div>
       </div>
 
-      <!-- 일별 옵션 -->
       <div id="dailyOptions" class="field">
         <div class="grid-2">
           <div class="field">
@@ -507,7 +501,6 @@
     </main>
   </div>
 
-  <!-- 노선코드 조회 모달 -->
   <div class="modal-backdrop" id="routeModal">
     <div class="modal">
       <div class="modal-header">
@@ -538,7 +531,6 @@
     </div>
   </div>
 
-  <!-- 지역코드 목록 모달 -->
   <div class="modal-backdrop" id="regionModal">
     <div class="modal">
       <div class="modal-header">
@@ -553,7 +545,6 @@
         </div>
       </div>
       <div class="modal-body">
-        </div>
         <div class="field">
           <span class="field-label">시군구 검색</span>
           <input type="text" id="regionSearchInput" autocomplete="off" />

@@ -69,6 +69,11 @@
       justify-content: space-between;
       gap: 8px;
     }
+    .field-btn-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
     .field-label { font-weight: 500; font-size: 14px; }
     .field-link {
       font-size: 13px;
@@ -123,9 +128,14 @@
       cursor: pointer;
       font-size: 13px;
       font-family: inherit;
+      white-space: nowrap;
     }
     .btn:hover { background: #eef1f5; }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-sm {
+      padding: 5px 8px;
+      font-size: 12px;
+    }
     .btn-primary {
       background: var(--primary);
       border-color: var(--primary);
@@ -134,6 +144,15 @@
     }
     .btn-primary:hover { background: var(--primary-hover); }
     .btn-block { width: 100%; padding: 10px; font-size: 14px; }
+    .btn-has-override {
+      border-color: var(--primary);
+      color: var(--primary);
+      background: var(--accent-bg);
+      font-weight: 600;
+    }
+    .btn-has-override:hover {
+      background: #fce4e4;
+    }
     .check-label {
       display: flex;
       align-items: center;
@@ -181,31 +200,6 @@
       white-space: nowrap;
       flex: 1;
       min-width: 0;
-    }
-    .ops-grid {
-      display: grid;
-      grid-template-columns: 46px 1fr 1fr;
-      gap: 6px;
-      align-items: center;
-      background: #fff;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px;
-    }
-    .ops-head {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--muted);
-      text-align: center;
-    }
-    .ops-day {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--text);
-    }
-    .ops-grid input[type="number"] {
-      padding: 5px 7px;
-      font-size: 13px;
     }
     .progress-wrap {
       display: none;
@@ -274,6 +268,8 @@
       border: 1px solid #e5e7eb;
       padding: 7px 10px;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     table.result-table thead th {
       position: sticky;
@@ -291,6 +287,27 @@
     table.result-table tr.route-total-row:hover td { background: #eef2f7; }
     table.result-table tr.metric-row td { background: #fffbeb; font-weight: 500; }
     table.result-table tr.hidden-row { display: none; }
+    table.result-table td.ops-input-cell {
+      padding: 3px 6px;
+      overflow: visible;
+    }
+    .ops-cell-input {
+      width: 72px;
+      padding: 3px 6px;
+      border: 1px solid #d1d5db;
+      border-radius: 4px;
+      background: #fff;
+      font-size: 12px;
+      font-family: inherit;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .ops-cell-input:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(192, 57, 43, 0.15);
+    }
     .fold-icon {
       display: inline-block;
       width: 14px;
@@ -298,7 +315,7 @@
       font-size: 11px;
       color: var(--muted);
     }
-    .diff-pos { color: #1d4ed8; }
+    .diff-pos { color: #00a651; }
     .diff-neg { color: #dc2626; }
     .diff-muted { color: var(--muted); }
 
@@ -313,6 +330,7 @@
       padding: 6vh 20px 20px;
     }
     .modal-backdrop.open { display: flex; }
+    #regionModal { z-index: 110; }
     .modal {
       background: #fff;
       border-radius: 10px;
@@ -500,6 +518,88 @@
       font-size: 13px;
     }
 
+    /* 노선별 지역코드 조정 모달 */
+    .rr-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .rr-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .rr-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .rr-route-title {
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .rr-route-meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-left: 6px;
+      font-weight: 400;
+    }
+    .rr-section-label {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .rr-chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .rr-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 8px;
+      border-radius: 5px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      cursor: pointer;
+      background: #fff;
+      color: var(--text);
+    }
+    .rr-chip.base-included {
+      background: #eef2f7;
+      border-color: #cbd5e1;
+      font-weight: 500;
+    }
+    .rr-chip.base-excluded {
+      background: #f9fafb;
+      border-style: dashed;
+      color: #9ca3af;
+      text-decoration: line-through;
+    }
+    .rr-chip.extra-added {
+      background: #ecfdf5;
+      border-color: #00a651;
+      color: #047857;
+      font-weight: 500;
+    }
+    .rr-add-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .rr-add-input {
+      flex: 1;
+      max-width: 240px;
+      padding: 5px 8px !important;
+      font-size: 12px !important;
+    }
+
     @media (max-width: 860px) {
       .layout { flex-direction: column; }
       .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
@@ -557,7 +657,10 @@
       <div class="field">
         <div class="field-row">
           <span class="field-label">지역 코드</span>
-          <button type="button" class="btn" id="openRegionBtn">지역코드 목록</button>
+          <div class="field-btn-group">
+            <button type="button" class="btn btn-sm" id="openRouteRegionBtn">노선별 조정</button>
+            <button type="button" class="btn btn-sm" id="openRegionBtn">지역코드 목록</button>
+          </div>
         </div>
         <textarea id="sggInput"></textarea>
       </div>
@@ -616,24 +719,6 @@
         <span>전년 동기간 비교</span>
       </label>
 
-      <div class="field">
-        <span class="field-label">운행 대수 / 운행 횟수</span>
-        <div class="ops-grid">
-          <span class="ops-head">구분</span>
-          <span class="ops-head">운행 대수</span>
-          <span class="ops-head">운행 횟수</span>
-          <span class="ops-day">평일</span>
-          <input type="number" id="vehWeekday" min="0" step="any" />
-          <input type="number" id="tripWeekday" min="0" step="any" />
-          <span class="ops-day">토요일</span>
-          <input type="number" id="vehSat" min="0" step="any" />
-          <input type="number" id="tripSat" min="0" step="any" />
-          <span class="ops-day">공휴일</span>
-          <input type="number" id="vehHoliday" min="0" step="any" />
-          <input type="number" id="tripHoliday" min="0" step="any" />
-        </div>
-      </div>
-
       <div id="turnstileWrap" style="display: none;">
         <div id="turnstileWidget"></div>
       </div>
@@ -664,6 +749,14 @@
           <label class="toggle-label">
             <input type="checkbox" id="toggleTimeZone" />
             <span>시간대별</span>
+          </label>
+          <label class="toggle-label">
+            <input type="checkbox" id="togglePerVehicle" />
+            <span>대당 승차량</span>
+          </label>
+          <label class="toggle-label">
+            <input type="checkbox" id="togglePerTrip" />
+            <span>회당 승차량</span>
           </label>
           <label class="toggle-label" id="percentToggleWrap" style="display: none;">
             <input type="checkbox" id="togglePercent" />
@@ -720,10 +813,33 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="routeRegionModal">
+    <div class="modal">
+      <div class="modal-header">
+        <span>노선별 지역코드 조정</span>
+        <button type="button" class="modal-close" data-close="routeRegionModal">&times;</button>
+      </div>
+      <div class="modal-pinned">
+        <div class="field-row">
+          <div style="font-size: 12px; color: var(--muted);">
+            기본 지역코드를 클릭해 노선별로 제외하거나, 추가 지역코드를 지정할 수 있습니다.
+          </div>
+          <div class="field-btn-group">
+            <button type="button" class="btn" id="routeRegionResetAllBtn">전체 초기화</button>
+            <button type="button" class="btn btn-primary" id="routeRegionApplyBtn">적용</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="rr-list" id="routeRegionList"></div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="regionModal">
     <div class="modal">
       <div class="modal-header">
-        <span>지역코드 목록</span>
+        <span id="regionModalTitle">지역코드 목록</span>
         <button type="button" class="modal-close" data-close="regionModal">&times;</button>
       </div>
       <div class="modal-pinned">

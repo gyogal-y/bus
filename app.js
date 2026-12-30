@@ -1436,21 +1436,12 @@ function formatNumericDisplay(val, isDiff, isMetric, usePercent) {
       const cls = rounded > 0 ? "diff-pos" : (rounded < 0 ? "diff-neg" : "diff-muted");
       return { text: `${sign}${rounded.toFixed(1)}%`, cls };
     }
-    const rounded = isMetric ? Math.round(num * 10) / 10 : Math.round(num);
+    const rounded = Math.round(num);
     const sign = rounded > 0 ? "+" : "";
     const cls = rounded > 0 ? "diff-pos" : (rounded < 0 ? "diff-neg" : "diff-muted");
-    const txt = isMetric
-      ? `${sign}${rounded.toLocaleString("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`
-      : `${sign}${rounded.toLocaleString("ko-KR")}`;
-    return { text: txt, cls };
+    return { text: `${sign}${rounded.toLocaleString("ko-KR")}`, cls };
   }
 
-  if (isMetric) {
-    return {
-      text: num.toLocaleString("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
-      cls: "",
-    };
-  }
   return { text: Math.round(num).toLocaleString("ko-KR"), cls: "" };
 }
 
@@ -1460,26 +1451,50 @@ function formatCellHtml(val, isDiff, isMetric, usePercent, extraAttrs = "") {
   return `<td class="${fullCls}"${extraAttrs}>${escapeHtml(text)}</td>`;
 }
 
-// 전체 펼침 기준으로 각 칼럼 너비 측정 후 고정 (접기/펼치기 시 너비 변동 방지)
-function lockExpandedColumnWidths(table) {
+// 전체 펼침 기준으로 각 칼럼 너비 측정 후 고정 (접기/펼치기 시 너비 변동 방지 + 승차/하차 열 너비 통일)
+function lockExpandedColumnWidths(table, columns, basePairs) {
+  table.classList.add("measuring-widths");
   table.style.tableLayout = "auto";
   table.style.width = "max-content";
   const oldColgroup = table.querySelector("colgroup");
   if (oldColgroup) oldColgroup.remove();
 
   const headerCells = table.querySelectorAll("thead th");
-  if (!headerCells.length) return;
+  if (!headerCells.length) {
+    table.classList.remove("measuring-widths");
+    return;
+  }
 
   const widths = [];
-  let totalWidth = 0;
   headerCells.forEach(th => {
-    const w = Math.ceil(th.getBoundingClientRect().width);
-    widths.push(w);
-    totalWidth += w;
+    widths.push(Math.ceil(th.getBoundingClientRect().width));
   });
+  table.classList.remove("measuring-widths");
 
+  // 기본 승차/하차 열들의 너비를 동일하게 맞춤
+  if (Array.isArray(columns) && Array.isArray(basePairs) && basePairs.length) {
+    const baseColSet = new Set();
+    for (const [rCol, gCol] of basePairs) {
+      baseColSet.add(rCol);
+      baseColSet.add(gCol);
+    }
+    const baseIndices = [];
+    let maxBaseWidth = 0;
+    columns.forEach((col, idx) => {
+      if (baseColSet.has(col)) {
+        baseIndices.push(idx);
+        if (widths[idx] > maxBaseWidth) maxBaseWidth = widths[idx];
+      }
+    });
+    for (const idx of baseIndices) {
+      widths[idx] = maxBaseWidth;
+    }
+  }
+
+  let totalWidth = 0;
   const colgroup = document.createElement("colgroup");
   for (const w of widths) {
+    totalWidth += w;
     const col = document.createElement("col");
     col.style.width = `${w}px`;
     colgroup.appendChild(col);
@@ -1634,7 +1649,7 @@ function renderResultTable() {
   table.innerHTML = html;
 
   // 전체 펼친 상태로 칼럼 너비를 고정한 뒤 접힘 상태 반영
-  lockExpandedColumnWidths(table);
+  lockExpandedColumnWidths(table, columns, view.basePairs);
   applyCollapsedRowStates(table);
 }
 
@@ -1741,7 +1756,7 @@ async function downloadExcel() {
           if (usePercent) {
             cell.numFmt = "+0.0%;-0.0%;0.0%";
           } else {
-            cell.numFmt = r._isMetric ? "+#,##0.0;-#,##0.0;0.0" : "+#,##0;-#,##0;0";
+            cell.numFmt = "+#,##0;-#,##0;0";
           }
           if (cell.value > 0) {
             cell.font = { ...(cell.font || {}), color: { argb: "FF00A651" } };
@@ -1751,7 +1766,7 @@ async function downloadExcel() {
         } else if (r._rowType === "metric" && goffToRideMap.has(col)) {
           cell.numFmt = Number.isInteger(cell.value) ? "#,##0" : "#,##0.##";
         } else {
-          cell.numFmt = r._isMetric ? "#,##0.0" : "#,##0";
+          cell.numFmt = "#,##0";
         }
       }
     }

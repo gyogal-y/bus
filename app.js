@@ -1457,7 +1457,7 @@ function formatHeaderHtml(col) {
   if (col === "정류장 순번") return "정류장<br>순번";
   if (col === "이용자 유형") return "이용자<br>유형";
   if (col.endsWith(" 증감(%)")) {
-    return `${escapeHtml(col.slice(0, -7))}<br>증감(%)`;
+    return `${escapeHtml(col.slice(0, -" 증감(%)".length))}<br>증감(%)`;
   }
   if (col.endsWith(" 증감")) {
     return `${escapeHtml(col.slice(0, -3))}<br>증감`;
@@ -1541,12 +1541,14 @@ function applyCollapsedRowStates(table) {
 function renderResultTable() {
   const togglesEl = document.getElementById("toolbarToggles");
   const downloadBtn = document.getElementById("downloadBtn");
+  const includeRawWrap = document.getElementById("includeRawWrap");
   const percentWrap = document.getElementById("percentToggleWrap");
   const tableWrap = document.getElementById("tableWrap");
 
   if (!lastResult) {
     togglesEl.style.display = "none";
     downloadBtn.style.display = "none";
+    includeRawWrap.style.display = "none";
     percentWrap.style.display = "none";
     tableWrap.style.display = "none";
     return;
@@ -1571,6 +1573,7 @@ function renderResultTable() {
   if (!rows.length) {
     togglesEl.style.display = "none";
     downloadBtn.style.display = "none";
+    includeRawWrap.style.display = "none";
     tableWrap.style.display = "none";
     return;
   }
@@ -1665,6 +1668,7 @@ function renderResultTable() {
   html += "</tbody>";
   togglesEl.style.display = "flex";
   downloadBtn.style.display = "inline-block";
+  includeRawWrap.style.display = "inline-flex";
   tableWrap.style.display = "block";
   table.innerHTML = html;
 
@@ -1821,19 +1825,35 @@ async function downloadExcel() {
     ws.getColumn(colIndexMap["이용자 유형"]).width = pxToExcelWidth(170);
   }
 
-  const allRaw = [];
-  for (const route of lastResult.routes) {
-    const entry = lastResult.curRouteMap.get(route.id);
-    if (entry && entry.rawItems.length) {
-      for (const item of entry.rawItems) allRaw.push(item);
+  const includeRaw = document.getElementById("includeRawData")?.checked;
+  if (includeRaw) {
+    const allRaw = [];
+    const colSet = new Set();
+    const pushEntries = routeMap => {
+      if (!routeMap) return;
+      for (const route of lastResult.routes) {
+        const entry = routeMap.get(route.id);
+        if (entry && entry.rawItems.length) {
+          for (const item of entry.rawItems) {
+            allRaw.push(item);
+            for (const k of Object.keys(item)) {
+              if (k !== "_day_type" && k !== "_ymd") colSet.add(k);
+            }
+          }
+        }
+      }
+    };
+    pushEntries(lastResult.curRouteMap);
+    if (lastResult.compareYoY && lastResult.prevRouteMap) {
+      pushEntries(lastResult.prevRouteMap);
     }
-  }
-  if (allRaw.length > 0) {
-    const rawWs = wb.addWorksheet("원본데이터");
-    const rawCols = Object.keys(allRaw[0]).filter(k => k !== "_day_type" && k !== "_ymd");
-    rawWs.addRow(rawCols);
-    for (const item of allRaw) {
-      rawWs.addRow(rawCols.map(k => safeExcelCell(item[k])));
+    if (allRaw.length > 0) {
+      const rawWs = wb.addWorksheet("원본데이터");
+      const rawCols = [...colSet];
+      rawWs.addRow(rawCols);
+      for (const item of allRaw) {
+        rawWs.addRow(rawCols.map(k => safeExcelCell(item[k])));
+      }
     }
   }
 

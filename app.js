@@ -47,6 +47,9 @@ let stationLookup = null;
 let routeList = [];
 let routeByIdMap = new Map();
 let regionCodeNameMap = new Map();
+let routeRegionAutoMap = new Map();      // exact rtd_id -> string[]
+let routeRegionAutoNormMap = new Map();  // stripLeadingZeros(rtd_id) -> string[]
+let routeRegionAutoLoaded = false;
 let selectedRoutes = []; // [{ id, no, nm }]
 let routeRegionOverrides = new Map(); // routeId -> { add: string[], remove: string[] }
 let dialogRouteRegionDraft = new Map(); // 모달 편집 임시 상태
@@ -239,11 +242,39 @@ function deserializeOverridesObj(obj) {
   return map;
 }
 
-function getEffectiveSggListForRoute(routeId, baseSggList, overridesMap = routeRegionOverrides) {
+function isAutoAssignRegion() {
+  const el = document.getElementById("autoAssignRegion");
+  return !!(el && el.checked);
+}
+
+function getAutoRegionsForRoute(routeId) {
+  const id = String(routeId || "").trim();
+  if (!id) return [];
+  const exact = routeRegionAutoMap.get(id);
+  if (exact) return [...exact];
+  const norm = stripLeadingZeros(id);
+  const byNorm = routeRegionAutoNormMap.get(norm);
+  return byNorm ? [...byNorm] : [];
+}
+
+function getBaseSggListForRoute(routeId, manualBaseSggList, useAuto = isAutoAssignRegion()) {
+  if (useAuto) {
+    return getAutoRegionsForRoute(routeId);
+  }
+  return [...(manualBaseSggList || [])];
+}
+
+function getEffectiveSggListForRoute(
+  routeId,
+  manualBaseSggList,
+  overridesMap = routeRegionOverrides,
+  useAuto = isAutoAssignRegion()
+) {
+  const baseList = getBaseSggListForRoute(routeId, manualBaseSggList, useAuto);
   const ov = overridesMap && overridesMap.get(routeId);
-  if (!ov) return [...baseSggList];
+  if (!ov) return baseList;
   const removeSet = new Set(ov.remove || []);
-  const out = baseSggList.filter(c => !removeSet.has(c));
+  const out = baseList.filter(c => !removeSet.has(c));
   const outSet = new Set(out);
   for (const c of (ov.add || [])) {
     if (!outSet.has(c)) {
@@ -254,6 +285,49 @@ function getEffectiveSggListForRoute(routeId, baseSggList, overridesMap = routeR
   return out;
 }
 
+function syncAutoRegionUI() {
+  const useAuto = isAutoAssignRegion();
+  const sggInput = document.getElementById("sggInput");
+  const openRegionBtn = document.getElementById("openRegionBtn");
+  const summaryEl = document.getElementById("autoRegionSummary");
+
+  if (sggInput) sggInput.style.display = useAuto ? "none" : "block";
+  if (openRegionBtn) openRegionBtn.style.display = useAuto ? "none" : "inline-block";
+
+  if (summaryEl) {
+    if (!useAuto) {
+      summaryEl.style.display = "none";
+      summaryEl.innerHTML = "";
+    } else {
+      summaryEl.style.display = "block";
+      if (!selectedRoutes.length) {
+        summaryEl.textContent = "노선을 선택하면 노선별 시군구가 자동으로 배정됩니다.";
+      } else if (!routeRegionAutoLoaded) {
+        summaryEl.textContent = "노선별 시군구 데이터를 불러오는 중입니다...";
+      } else {
+        const missingRoutes = [];
+        let totalRegions = 0;
+        for (const r of selectedRoutes) {
+          const eff = getEffectiveSggListForRoute(r.id, [], routeRegionOverrides, true);
+          totalRegions += eff.length;
+          if (eff.length === 0) missingRoutes.push(r.no || r.id);
+        }
+        summaryEl.innerHTML = "";
+        const infoDiv = document.createElement("div");
+        infoDiv.textContent = `${selectedRoutes.length}개 노선 · 총 ${totalRegions}건 자동 배정됨 (노선별 조정 가능)`;
+        summaryEl.appendChild(infoDiv);
+        if (missingRoutes.length) {
+          const warnDiv = document.createElement("div");
+          warnDiv.className = "auto-region-warn";
+          warnDiv.textContent = `자동 배정 정보 없음: ${missingRoutes.join(", ")} (노선별 조정에서 추가)`;
+          summaryEl.appendChild(warnDiv);
+        }
+      }
+    }
+  }
+  updateRouteRegionButtonBadge();
+}
+
 function pruneRouteRegionOverrides() {
   const activeIds = new Set(selectedRoutes.map(r => r.id));
   for (const rid of [...routeRegionOverrides.keys()]) {
@@ -261,17 +335,19 @@ function pruneRouteRegionOverrides() {
       routeRegionOverrides.delete(rid);
     }
   }
-  updateRouteRegionButtonBadge();
+  syncAutoRegionUI();
 }
 
 function updateRouteRegionButtonBadge() {
   const btn = document.getElementById("openRouteRegionBtn");
   if (!btn) return;
-  const baseSet = new Set(parseCodes(document.getElementById("sggInput")?.value || ""));
+  const useAuto = isAutoAssignRegion();
+  const manualBase = parseCodes(document.getElementById("sggInput")?.value || "");
   let activeOverrideCount = 0;
   for (const r of selectedRoutes) {
     const ov = routeRegionOverrides.get(r.id);
     if (!ov) continue;
+    const baseSet = new Set(getBaseSggListForRoute(r.id, manualBase, useAuto));
     const effAdd = (ov.add || []).filter(c => !baseSet.has(c));
     const effRemove = (ov.remove || []).filter(c => baseSet.has(c));
     if (effAdd.length > 0 || effRemove.length > 0) {
@@ -380,6 +456,7 @@ function saveHistoryEntry(entry) {
   const key = JSON.stringify({
     mode: entry.mode,
     routes: entry.routes.map(r => r.id),
+    useAutoRegion: !!entry.useAutoRegion,
     sggList: [...entry.sggList].sort(),
     routeRegionOverrides: entry.routeRegionOverrides || {},
     compareYoY: entry.compareYoY,
@@ -574,10 +651,28 @@ async function fetchGzipCsv(url) {
 
 async function loadReferenceData() {
   try {
-    const [stations, routes] = await Promise.all([
+    const [stations, routes, routeRegions] = await Promise.all([
       fetchGzipCsv("station.csv.gz").catch(() => []),
       fetchGzipCsv("route.csv.gz").catch(() => []),
+      fetchGzipCsv("routeregion.csv.gz").catch(() => []),
     ]);
+
+    if (routeRegions.length > 0) {
+      routeRegionAutoMap = new Map();
+      routeRegionAutoNormMap = new Map();
+      for (const rr of routeRegions) {
+        const rid = String(rr.rtd_id ?? "").trim();
+        const codes = parseCodes(rr.region || "");
+        if (!rid || !codes.length) continue;
+        routeRegionAutoMap.set(rid, codes);
+        const norm = stripLeadingZeros(rid);
+        if (norm && !routeRegionAutoNormMap.has(norm)) {
+          routeRegionAutoNormMap.set(norm, codes);
+        }
+      }
+    }
+    routeRegionAutoLoaded = true;
+    syncAutoRegionUI();
 
     if (stations.length > 0) {
       const sggMap = new Map();
@@ -944,7 +1039,7 @@ function applyDailyDayTypes(rawItems, dates, validDateSet, includeNoData, extraH
 }
 
 async function fetchPeriodForRoutes({
-  mode, serviceKey, routes, baseSggList, overridesMap, year, month, divisorDays,
+  mode, serviceKey, routes, baseSggList, overridesMap, useAutoRegion = false, year, month, divisorDays,
   startStr, endStr, includeNoData, extraHolidays,
   onStep, cacheOnly = false,
 }) {
@@ -957,7 +1052,7 @@ async function fetchPeriodForRoutes({
     const calcDays = divisorDays > 0 ? divisorDays : defaultDays;
 
     for (const route of routes) {
-      const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap);
+      const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap, useAutoRegion);
       const items = [];
       for (const sggRaw of sggList) {
         const sggCd = String(sggRaw);
@@ -978,7 +1073,7 @@ async function fetchPeriodForRoutes({
   // daily
   const dates = generateDates(startStr, endStr);
   for (const route of routes) {
-    const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap);
+    const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap, useAutoRegion);
     const items = [];
     const validDates = new Set();
     for (const { ymd } of dates) {
@@ -1977,10 +2072,12 @@ function renderRouteRegionModal() {
     return;
   }
 
-  const baseCodes = parseCodes(document.getElementById("sggInput").value);
-  const baseSet = new Set(baseCodes);
+  const useAuto = isAutoAssignRegion();
+  const manualBaseCodes = parseCodes(document.getElementById("sggInput").value);
 
   for (const r of selectedRoutes) {
+    const baseCodes = getBaseSggListForRoute(r.id, manualBaseCodes, useAuto);
+    const baseSet = new Set(baseCodes);
     const ov = dialogRouteRegionDraft.get(r.id) || { add: [], remove: [] };
     const removeSet = new Set(ov.remove || []);
     const extraAdds = (ov.add || []).filter(c => !baseSet.has(c));
@@ -2019,8 +2116,8 @@ function renderRouteRegionModal() {
     const baseLabel = document.createElement("div");
     baseLabel.className = "rr-section-label";
     baseLabel.textContent = baseCodes.length
-      ? "기본 지역코드 (클릭하여 제외/복원)"
-      : "기본 지역코드가 비어 있습니다.";
+      ? (useAuto ? "자동 배정 지역코드 (클릭하여 제외/복원)" : "기본 지역코드 (클릭하여 제외/복원)")
+      : (useAuto ? "자동 배정된 지역코드가 없습니다. 아래에서 추가해 주세요." : "기본 지역코드가 비어 있습니다.");
     baseSec.appendChild(baseLabel);
 
     if (baseCodes.length) {
@@ -2266,7 +2363,8 @@ function renderHistoryModal() {
 
     const sub = document.createElement("div");
     sub.className = "history-sub";
-    sub.textContent = `기간: ${periodLabel} · 지역 ${item.sggList.length}건${ovTag} · 저장 ${formatHistoryTime(item.ts)}`;
+    const regionText = item.useAutoRegion ? "시군구 자동배정" : `지역 ${item.sggList.length}건`;
+    sub.textContent = `기간: ${periodLabel} · ${regionText}${ovTag} · 저장 ${formatHistoryTime(item.ts)}`;
 
     main.append(title, sub);
     main.addEventListener("click", () => restoreFromHistory(item));
@@ -2298,7 +2396,9 @@ async function restoreFromHistory(entry) {
 
   selectedRoutes = entry.routes.map(r => makeRouteEntry(r.id, r.no, r.nm));
   routeRegionOverrides = deserializeOverridesObj(entry.routeRegionOverrides);
-  document.getElementById("sggInput").value = entry.sggList.join(" ");
+  const autoEl = document.getElementById("autoAssignRegion");
+  if (autoEl) autoEl.checked = !!entry.useAutoRegion;
+  document.getElementById("sggInput").value = (entry.sggList || []).join(" ");
   renderSelectedRoutes();
   document.getElementById("compareYoY").checked = !!entry.compareYoY;
 
@@ -2322,6 +2422,7 @@ async function restoreFromHistory(entry) {
     routes: selectedRoutes,
     baseSggList: entry.sggList,
     overridesMap: routeRegionOverrides,
+    useAutoRegion: !!entry.useAutoRegion,
     year: entry.year,
     month: entry.month,
     divisorDays: entry.divisorDays,
@@ -2342,6 +2443,7 @@ async function restoreFromHistory(entry) {
       routes: selectedRoutes,
       baseSggList: entry.sggList,
       overridesMap: routeRegionOverrides,
+      useAutoRegion: !!entry.useAutoRegion,
       includeNoData: entry.includeNoData,
       extraHolidays: entry.extraHolidays || [],
       cacheOnly: true,
@@ -2509,6 +2611,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("sggInput").addEventListener("input", updateRouteRegionButtonBadge);
   document.getElementById("sggInput").addEventListener("change", updateRouteRegionButtonBadge);
+  document.getElementById("autoAssignRegion").addEventListener("change", syncAutoRegionUI);
+  syncAutoRegionUI();
 
   document.querySelectorAll('input[name="mode"]').forEach(el => {
     el.addEventListener("change", updateModeVisibility);
@@ -2580,7 +2684,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("routeRegionApplyBtn").addEventListener("click", () => {
     routeRegionOverrides = cloneOverridesMap(dialogRouteRegionDraft);
-    updateRouteRegionButtonBadge();
+    syncAutoRegionUI();
     document.getElementById("routeRegionModal").classList.remove("open");
   });
 
@@ -2633,7 +2737,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.getElementById("regionApplyBtn").addEventListener("click", () => {
     if (regionModalTargetRouteId) {
-      const baseSet = new Set(parseCodes(document.getElementById("sggInput").value));
+      const manualBase = parseCodes(document.getElementById("sggInput").value);
+      const baseSet = new Set(getBaseSggListForRoute(regionModalTargetRouteId, manualBase, isAutoAssignRegion()));
       const targetOv = ensureDraftOverride(regionModalTargetRouteId);
       const added = [];
       for (const c of dialogCodes) {
@@ -2702,6 +2807,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const serviceKey = document.getElementById("apiKeyInput").value;
     const mode = getSelectedMode();
     const routesToQuery = selectedRoutes.slice(0, MAX_ROUTES).map(r => ({ ...r }));
+    const useAutoRegion = isAutoAssignRegion();
     const baseSggList = parseCodes(document.getElementById("sggInput").value);
     const overridesSnapshot = cloneOverridesMap(routeRegionOverrides);
     const compareYoY = document.getElementById("compareYoY").checked;
@@ -2709,10 +2815,15 @@ document.addEventListener("DOMContentLoaded", () => {
     if ((isUsingOwnKey() && !serviceKey.trim()) || !routesToQuery.length) return;
 
     const totalSggPerDay = routesToQuery.reduce(
-      (sum, r) => sum + getEffectiveSggListForRoute(r.id, baseSggList, overridesSnapshot).length,
+      (sum, r) => sum + getEffectiveSggListForRoute(r.id, baseSggList, overridesSnapshot, useAutoRegion).length,
       0
     );
-    if (totalSggPerDay === 0) return;
+    if (totalSggPerDay === 0) {
+      if (useAutoRegion) {
+        showError("선택한 노선에 자동 배정된 지역코드가 없습니다. '노선별 조정'에서 지역코드를 추가하거나 자동 배정을 해제해 주세요.");
+      }
+      return;
+    }
 
     let year = 0;
     let month = null;
@@ -2755,6 +2866,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const curRes = await fetchPeriodForRoutes({
         mode, serviceKey, routes: routesToQuery, baseSggList, overridesMap: overridesSnapshot,
+        useAutoRegion,
         year, month, divisorDays, startStr, endStr, includeNoData, extraHolidays,
         onStep,
       });
@@ -2769,6 +2881,7 @@ document.addEventListener("DOMContentLoaded", () => {
           routes: routesToQuery,
           baseSggList,
           overridesMap: overridesSnapshot,
+          useAutoRegion,
           includeNoData,
           extraHolidays,
           onStep,
@@ -2799,6 +2912,7 @@ document.addEventListener("DOMContentLoaded", () => {
         saveHistoryEntry({
           mode,
           routes: routesToQuery,
+          useAutoRegion,
           sggList: baseSggList,
           routeRegionOverrides: serializeOverridesMap(overridesSnapshot),
           compareYoY,

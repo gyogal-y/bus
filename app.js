@@ -1505,13 +1505,7 @@ function lockExpandedColumnWidths(table, columns, numericCols) {
     }
   }
 
-  // 정류장 명칭은 과도하게 넓어지지 않도록 기본 상한 적용하되, 화면에 여유가 있으면 채움
-  const sttnIdx = columns.indexOf("정류장 명칭");
-  if (sttnIdx >= 0 && widths[sttnIdx] > 200) {
-    widths[sttnIdx] = 200;
-  }
-
-  let totalWidth = widths.reduce((a, b) => a + b, 0);
+  // 정류장 명칭은 과도하게 넓어지지 않도록 상한 적용
   const sttnIdx = columns.indexOf("정류장 명칭");
   if (sttnIdx >= 0 && widths[sttnIdx] > 200) {
     widths[sttnIdx] = 200;

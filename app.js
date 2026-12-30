@@ -1609,21 +1609,35 @@ function renderRouteSearch(keyword) {
     return;
   }
 
+  const fullQuery = keyword.trim().toLowerCase();
   const scored = [];
   for (const r of routeList) {
-    const no = (r["노선번호"] || "").toLowerCase();
+    const no = (r["노선번호"] || "").trim().toLowerCase();
     const nm = (r["노선명"] || "").toLowerCase();
     const tp = (r["교통수단 상세구분명"] || "").toLowerCase();
+    const exactFull = no === fullQuery ? 1 : 0;
     let mc = 0;
     let eb = 0;
+    let noStarts = 0;
+    let noIncludes = 0;
     for (const t of tokens) {
       if (no.includes(t) || nm.includes(t) || tp.includes(t)) mc++;
       if (no === t) eb++;
+      if (no.startsWith(t)) noStarts++;
+      if (no.includes(t)) noIncludes++;
     }
-    if (mc > 0) scored.push({ r, mc, eb });
+    if (mc > 0) scored.push({ r, no, exactFull, eb, mc, noStarts, noIncludes });
   }
 
-  scored.sort((a, b) => b.mc - a.mc || b.eb - a.eb);
+  scored.sort((a, b) =>
+    b.exactFull - a.exactFull ||
+    b.eb - a.eb ||
+    b.mc - a.mc ||
+    b.noStarts - a.noStarts ||
+    b.noIncludes - a.noIncludes ||
+    a.no.length - b.no.length ||
+    a.no.localeCompare(b.no)
+  );
   const top = scored.slice(0, 200);
   const selectedSet = new Set(dialogRoutes.map(r => r.id));
 

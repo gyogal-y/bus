@@ -2514,6 +2514,13 @@ function showError(msg) {
   }
 }
 
+function setSidebarDisabled(disabled) {
+  const sidebar = document.querySelector(".sidebar");
+  if (!sidebar) return;
+  sidebar.classList.toggle("is-busy", disabled);
+  sidebar.inert = disabled;
+}
+
 function setProgress(cur, total) {
   const wrap = document.getElementById("progressWrap");
   wrap.style.display = "flex";
@@ -2854,6 +2861,7 @@ document.addEventListener("DOMContentLoaded", () => {
     isRunning = true;
     const runBtn = document.getElementById("runBtn");
     runBtn.disabled = true;
+    setSidebarDisabled(true);
 
     const totalSteps = totalSggPerDay * daysCount * (compareYoY ? 2 : 1);
     let completedSteps = 0;
@@ -2949,6 +2957,7 @@ document.addEventListener("DOMContentLoaded", () => {
     } finally {
       isRunning = false;
       runBtn.disabled = false;
+      setSidebarDisabled(false);
     }
   });
 

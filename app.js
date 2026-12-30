@@ -1512,11 +1512,12 @@ function lockExpandedColumnWidths(table, columns, numericCols) {
   }
 
   let totalWidth = widths.reduce((a, b) => a + b, 0);
-  const wrapWidth = table.parentElement ? table.parentElement.clientWidth - 2 : 0;
-  if (sttnIdx >= 0 && wrapWidth > totalWidth) {
-    widths[sttnIdx] += (wrapWidth - totalWidth);
-    totalWidth = wrapWidth;
+  const sttnIdx = columns.indexOf("정류장 명칭");
+  if (sttnIdx >= 0 && widths[sttnIdx] > 200) {
+    widths[sttnIdx] = 200;
   }
+
+  const totalWidth = widths.reduce((a, b) => a + b, 0);
 
   const colgroup = document.createElement("colgroup");
   for (const w of widths) {

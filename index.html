@@ -86,7 +86,7 @@
       font-family: inherit;
       color: var(--text);
     }
-    textarea { resize: vertical; min-height: 88px; }
+    textarea { resize: vertical; min-height: 76px; }
     .pw-wrap { position: relative; }
     .pw-wrap input { padding-right: 36px; }
     .pw-toggle {
@@ -141,6 +141,72 @@
       cursor: pointer;
       user-select: none;
     }
+    .route-list-box {
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 180px;
+      overflow-y: auto;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px;
+    }
+    .route-list-box.has-items { display: flex; }
+    .route-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 4px;
+      background: #f6f8fa;
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    .route-remove-btn {
+      border: none;
+      background: none;
+      color: #dc2626;
+      font-weight: 700;
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0 3px;
+      flex-shrink: 0;
+    }
+    .route-remove-btn:hover { color: #991b1b; }
+    .route-item-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+    .ops-grid {
+      display: grid;
+      grid-template-columns: 46px 1fr 1fr;
+      gap: 6px;
+      align-items: center;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+    }
+    .ops-head {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      text-align: center;
+    }
+    .ops-day {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text);
+    }
+    .ops-grid input[type="number"] {
+      padding: 5px 7px;
+      font-size: 13px;
+    }
     .progress-wrap {
       display: none;
       flex-direction: column;
@@ -170,10 +236,18 @@
       font-weight: 500;
     }
     .toolbar {
-      display: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .toolbar-row {
+      display: flex;
       align-items: center;
       flex-wrap: wrap;
       gap: 16px;
+    }
+    .toolbar-actions {
+      gap: 8px;
     }
     .toggle-label {
       display: inline-flex;
@@ -188,7 +262,7 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       overflow: auto;
-      max-height: calc(100vh - 140px);
+      max-height: calc(100vh - 175px);
     }
     table.result-table {
       border-collapse: collapse;
@@ -212,7 +286,21 @@
     table.result-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
     table.result-table td.txt { text-align: left; }
     table.result-table td.ctr { text-align: center; }
-    table.result-table tr.total-row td { background: #fafafa; font-weight: 600; }
+    table.result-table tr.total-row td { background: #f8fafc; font-weight: 600; }
+    table.result-table tr.route-total-row { cursor: pointer; }
+    table.result-table tr.route-total-row:hover td { background: #eef2f7; }
+    table.result-table tr.metric-row td { background: #fffbeb; font-weight: 500; }
+    table.result-table tr.hidden-row { display: none; }
+    .fold-icon {
+      display: inline-block;
+      width: 14px;
+      margin-right: 4px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .diff-pos { color: #1d4ed8; }
+    .diff-neg { color: #dc2626; }
+    .diff-muted { color: var(--muted); }
 
     .modal-backdrop {
       display: none;
@@ -334,7 +422,7 @@
       border: 1px solid var(--border);
       border-radius: 6px;
       overflow: auto;
-      max-height: 460px;
+      max-height: 440px;
     }
     table.route-table {
       border-collapse: collapse;
@@ -355,6 +443,62 @@
     }
     table.route-table tbody tr { cursor: pointer; }
     table.route-table tbody tr:hover { background: var(--accent-bg); }
+    table.route-table tbody tr.selected-row { background: #fef2f2; }
+    .route-radio-btn {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 2px solid #9ca3af;
+      background: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      cursor: pointer;
+      vertical-align: middle;
+    }
+    .route-radio-btn.checked {
+      border-color: var(--primary);
+    }
+    .route-radio-btn.checked::after {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--primary);
+    }
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .history-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+      cursor: pointer;
+    }
+    .history-item:hover { background: #f6f8fa; }
+    .history-main {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+      flex: 1;
+    }
+    .history-title { font-weight: 600; font-size: 13px; }
+    .history-sub { font-size: 12px; color: var(--muted); }
+    .history-empty {
+      text-align: center;
+      color: var(--muted);
+      padding: 28px 12px;
+      font-size: 13px;
+    }
 
     @media (max-width: 860px) {
       .layout { flex-direction: column; }
@@ -403,10 +547,11 @@
 
       <div class="field">
         <div class="field-row">
-          <span class="field-label">노선 코드</span>
+          <span class="field-label">노선 코드 <span id="routeCountBadge" style="font-size: 12px; color: var(--muted);">(0/20)</span></span>
           <button type="button" class="btn" id="openRouteBtn" disabled>노선코드 조회</button>
         </div>
-        <input type="text" id="routeIdInput" />
+        <input type="text" id="routeIdInput" placeholder="노선코드 직접 입력 (Enter로 추가)" autocomplete="off" />
+        <div class="route-list-box" id="routeListBox"></div>
       </div>
 
       <div class="field">
@@ -466,6 +611,29 @@
         </div>
       </div>
 
+      <label class="check-label">
+        <input type="checkbox" id="compareYoY" />
+        <span>전년 동기간 비교</span>
+      </label>
+
+      <div class="field">
+        <span class="field-label">운행 대수 / 운행 횟수</span>
+        <div class="ops-grid">
+          <span class="ops-head">구분</span>
+          <span class="ops-head">운행 대수</span>
+          <span class="ops-head">운행 횟수</span>
+          <span class="ops-day">평일</span>
+          <input type="number" id="vehWeekday" min="0" step="any" />
+          <input type="number" id="tripWeekday" min="0" step="any" />
+          <span class="ops-day">토요일</span>
+          <input type="number" id="vehSat" min="0" step="any" />
+          <input type="number" id="tripSat" min="0" step="any" />
+          <span class="ops-day">공휴일</span>
+          <input type="number" id="vehHoliday" min="0" step="any" />
+          <input type="number" id="tripHoliday" min="0" step="any" />
+        </div>
+      </div>
+
       <div id="turnstileWrap" style="display: none;">
         <div id="turnstileWidget"></div>
       </div>
@@ -484,15 +652,28 @@
       <div class="error-box" id="errorBox"></div>
 
       <div class="toolbar" id="toolbar">
-        <label class="toggle-label">
-          <input type="checkbox" id="toggleUserType" />
-          <span>이용자 유형</span>
-        </label>
-        <label class="toggle-label">
-          <input type="checkbox" id="toggleTimeZone" />
-          <span>시간대별</span>
-        </label>
-        <button type="button" class="btn" id="downloadBtn">엑셀 다운로드</button>
+        <div class="toolbar-row" id="toolbarToggles" style="display: none;">
+          <label class="toggle-label">
+            <input type="checkbox" id="toggleDailyAvg" checked />
+            <span>일평균</span>
+          </label>
+          <label class="toggle-label">
+            <input type="checkbox" id="toggleUserType" />
+            <span>이용자 유형별</span>
+          </label>
+          <label class="toggle-label">
+            <input type="checkbox" id="toggleTimeZone" />
+            <span>시간대별</span>
+          </label>
+          <label class="toggle-label" id="percentToggleWrap" style="display: none;">
+            <input type="checkbox" id="togglePercent" />
+            <span>퍼센트</span>
+          </label>
+        </div>
+        <div class="toolbar-row toolbar-actions">
+          <button type="button" class="btn" id="downloadBtn" style="display: none;">엑셀 다운로드</button>
+          <button type="button" class="btn" id="historyBtn">조회 기록</button>
+        </div>
       </div>
 
       <div class="table-wrap" id="tableWrap">
@@ -504,8 +685,15 @@
   <div class="modal-backdrop" id="routeModal">
     <div class="modal">
       <div class="modal-header">
-        <span>노선코드 조회</span>
+        <span>노선코드 조회 <span id="routeModalCount" style="font-size: 13px; color: var(--muted); font-weight: 400;">(0/20)</span></span>
         <button type="button" class="modal-close" data-close="routeModal">&times;</button>
+      </div>
+      <div class="modal-pinned">
+        <div class="field-row">
+          <div class="code-preview" id="routePreview"></div>
+          <button type="button" class="btn" id="routeClearBtn">초기화</button>
+          <button type="button" class="btn btn-primary" id="routeApplyBtn">적용</button>
+        </div>
       </div>
       <div class="modal-body">
         <div class="field">
@@ -516,6 +704,7 @@
           <table class="route-table" id="routeResultTable">
             <thead>
               <tr>
+                <th style="width: 44px; text-align: center;">선택</th>
                 <th>노선아이디</th>
                 <th>노선번호</th>
                 <th>노선명</th>
@@ -558,6 +747,21 @@
           <div id="regionTabCurr" style="margin-top: 10px;"></div>
           <div id="regionTabPast" style="margin-top: 10px; display: none;"></div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="historyModal">
+    <div class="modal">
+      <div class="modal-header">
+        <span>조회 기록 (24시간 캐시)</span>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <button type="button" class="btn" id="historyClearBtn">전체 삭제</button>
+          <button type="button" class="modal-close" data-close="historyModal">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="history-list" id="historyList"></div>
       </div>
     </div>
   </div>

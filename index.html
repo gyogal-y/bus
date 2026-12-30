@@ -201,6 +201,20 @@
       flex: 1;
       min-width: 0;
     }
+    .auto-region-summary {
+      display: none;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .auto-region-warn {
+      color: #b91c1c;
+      margin-top: 4px;
+    }
     .progress-wrap {
       display: none;
       flex-direction: column;
@@ -679,6 +693,11 @@
             <button type="button" class="btn btn-sm" id="openRegionBtn">지역코드 목록</button>
           </div>
         </div>
+        <label class="check-label">
+          <input type="checkbox" id="autoAssignRegion" checked />
+          <span>시군구 자동 배정</span>
+        </label>
+        <div class="auto-region-summary" id="autoRegionSummary"></div>
         <textarea id="sggInput"></textarea>
       </div>
 

@@ -46,11 +46,16 @@ class BotCheckError extends Error {
 let stationLookup = null;
 let routeList = [];
 let routeByIdMap = new Map();
+let regionCodeNameMap = new Map();
 let selectedRoutes = []; // [{ id, no, nm }]
+let routeRegionOverrides = new Map(); // routeId -> { add: string[], remove: string[] }
+let dialogRouteRegionDraft = new Map(); // 모달 편집 임시 상태
+let regionModalTargetRouteId = null; // null이면 기본 지역코드 편집, 문자열이면 특정 노선 추가 지역코드 편집
 let dialogRoutes = [];
 let dialogCodes = [];
 let lastResult = null;
 let collapsedRoutes = new Set();
+let manualOpsValues = new Map(); // `${routeId}|${metricType}|${goffCol}` -> number
 let isRunning = false;
 let proxySessionToken = "";
 let proxySessionExpiresAt = 0;
@@ -68,7 +73,7 @@ function normalizeServiceKey(key) {
 }
 
 function parseCodes(rawText) {
-  const tokens = rawText.trim().split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+  const tokens = String(rawText || "").trim().split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
   return [...new Set(tokens)];
 }
 
@@ -99,28 +104,6 @@ function shiftDateStr(dateStr, deltaDays) {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
-}
-
-function countCalendarDayTypes(mode, year, month) {
-  const start = mode === "annual"
-    ? new Date(year, 0, 1)
-    : new Date(year, month - 1, 1);
-  const end = mode === "annual"
-    ? new Date(year, 11, 31)
-    : new Date(year, month, 0);
-  const counts = { all: 0, weekday: 0, sat: 0, holiday: 0 };
-  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    const ymd = `${y}${m}${day}`;
-    const dow = d.getDay();
-    counts.all++;
-    if (KR_HOLIDAYS.has(ymd) || dow === 0) counts.holiday++;
-    else if (dow === 6) counts.sat++;
-    else counts.weekday++;
-  }
-  return counts;
 }
 
 function simpleHash(str) {
@@ -157,27 +140,146 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-function getOpsInputs() {
-  const readNum = id => {
-    const raw = (document.getElementById(id)?.value || "").trim();
-    if (!raw) return null;
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? n : null;
-  };
-  const vehW = readNum("vehWeekday");
-  const vehS = readNum("vehSat");
-  const vehH = readNum("vehHoliday");
-  const tripW = readNum("tripWeekday");
-  const tripS = readNum("tripSat");
-  const tripH = readNum("tripHoliday");
-  return {
-    veh: (vehW !== null && vehS !== null && vehH !== null)
-      ? { weekday: vehW, sat: vehS, holiday: vehH }
-      : null,
-    trip: (tripW !== null && tripS !== null && tripH !== null)
-      ? { weekday: tripW, sat: tripS, holiday: tripH }
-      : null,
-  };
+function sanitizeFilenamePart(str) {
+  return String(str ?? "").replace(/[\\/:*?"<>|]/g, "_");
+}
+
+function buildResultFilename(routes, periodTag) {
+  const firstNo = routes[0] ? (routes[0].no || routes[0].id) : "bus";
+  const safeFirst = sanitizeFilenamePart(firstNo);
+  const prefix = routes.length > 1 ? `${safeFirst}(외${routes.length - 1})` : safeFirst;
+  return `${prefix}_${periodTag}.xlsx`;
+}
+
+// --- Manual Ops Helpers (대당/회당 하차 칼럼 수동 입력) ---
+function manualOpsKey(routeId, metricType, goffCol) {
+  return `${routeId}|${metricType}|${goffCol}`;
+}
+
+function getManualOpsValue(routeId, metricType, goffCol) {
+  const val = manualOpsValues.get(manualOpsKey(routeId, metricType, goffCol));
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+function setManualOpsValue(routeId, metricType, goffCol, rawValue) {
+  const key = manualOpsKey(routeId, metricType, goffCol);
+  const trimmed = String(rawValue ?? "").trim();
+  if (!trimmed) {
+    manualOpsValues.delete(key);
+    return null;
+  }
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n <= 0) {
+    manualOpsValues.delete(key);
+    return null;
+  }
+  manualOpsValues.set(key, n);
+  return n;
+}
+
+// --- Route-Specific Region Overrides (노선별 지역코드 조정) ---
+function buildRegionNameMap() {
+  regionCodeNameMap = new Map();
+  const dicts = [];
+  if (typeof CURRENT_REGIONS !== "undefined") dicts.push(CURRENT_REGIONS);
+  if (typeof PAST_REGIONS !== "undefined") dicts.push(PAST_REGIONS);
+  for (const dict of dicts) {
+    for (const [sido, districts] of Object.entries(dict)) {
+      for (const [name, code] of Object.entries(districts)) {
+        if (!regionCodeNameMap.has(code)) {
+          regionCodeNameMap.set(code, name === sido ? sido : name);
+        }
+      }
+    }
+  }
+}
+
+function formatRegionLabel(code) {
+  const nm = regionCodeNameMap.get(code);
+  return nm ? `${nm} (${code})` : code;
+}
+
+function cloneOverridesMap(srcMap) {
+  const copy = new Map();
+  for (const [rid, ov] of srcMap.entries()) {
+    if (!ov) continue;
+    const add = Array.isArray(ov.add) ? [...new Set(ov.add)] : [];
+    const remove = Array.isArray(ov.remove) ? [...new Set(ov.remove)] : [];
+    if (add.length || remove.length) {
+      copy.set(rid, { add, remove });
+    }
+  }
+  return copy;
+}
+
+function serializeOverridesMap(srcMap) {
+  const obj = {};
+  for (const [rid, ov] of srcMap.entries()) {
+    if (!ov) continue;
+    const add = [...new Set(ov.add || [])];
+    const remove = [...new Set(ov.remove || [])];
+    if (add.length || remove.length) {
+      obj[rid] = { add, remove };
+    }
+  }
+  return obj;
+}
+
+function deserializeOverridesObj(obj) {
+  const map = new Map();
+  if (!obj || typeof obj !== "object") return map;
+  for (const [rid, ov] of Object.entries(obj)) {
+    if (!ov || typeof ov !== "object") continue;
+    const add = Array.isArray(ov.add) ? [...new Set(ov.add.map(String))] : [];
+    const remove = Array.isArray(ov.remove) ? [...new Set(ov.remove.map(String))] : [];
+    if (add.length || remove.length) {
+      map.set(rid, { add, remove });
+    }
+  }
+  return map;
+}
+
+function getEffectiveSggListForRoute(routeId, baseSggList, overridesMap = routeRegionOverrides) {
+  const ov = overridesMap && overridesMap.get(routeId);
+  if (!ov) return [...baseSggList];
+  const removeSet = new Set(ov.remove || []);
+  const out = baseSggList.filter(c => !removeSet.has(c));
+  const outSet = new Set(out);
+  for (const c of (ov.add || [])) {
+    if (!outSet.has(c)) {
+      out.push(c);
+      outSet.add(c);
+    }
+  }
+  return out;
+}
+
+function pruneRouteRegionOverrides() {
+  const activeIds = new Set(selectedRoutes.map(r => r.id));
+  for (const rid of [...routeRegionOverrides.keys()]) {
+    if (!activeIds.has(rid)) {
+      routeRegionOverrides.delete(rid);
+    }
+  }
+  updateRouteRegionButtonBadge();
+}
+
+function updateRouteRegionButtonBadge() {
+  const btn = document.getElementById("openRouteRegionBtn");
+  if (!btn) return;
+  const baseSet = new Set(parseCodes(document.getElementById("sggInput")?.value || ""));
+  let activeOverrideCount = 0;
+  for (const r of selectedRoutes) {
+    const ov = routeRegionOverrides.get(r.id);
+    if (!ov) continue;
+    const effAdd = (ov.add || []).filter(c => !baseSet.has(c));
+    const effRemove = (ov.remove || []).filter(c => baseSet.has(c));
+    if (effAdd.length > 0 || effRemove.length > 0) {
+      activeOverrideCount++;
+    }
+  }
+  btn.textContent = activeOverrideCount > 0 ? `노선별 조정 (${activeOverrideCount})` : "노선별 조정";
+  btn.classList.toggle("btn-has-override", activeOverrideCount > 0);
 }
 
 // --- 24-Hour Atomic Browser Cache (요청 단위 캐싱, 키/토큰 미포함) ---
@@ -279,6 +381,7 @@ function saveHistoryEntry(entry) {
     mode: entry.mode,
     routes: entry.routes.map(r => r.id),
     sggList: [...entry.sggList].sort(),
+    routeRegionOverrides: entry.routeRegionOverrides || {},
     compareYoY: entry.compareYoY,
     year: entry.year,
     month: entry.month,
@@ -505,7 +608,6 @@ async function loadReferenceData() {
         }
       }
       document.getElementById("openRouteBtn").disabled = false;
-      // 기존에 수동 입력된 노선에 번호/이름 보완
       let updated = false;
       for (const sr of selectedRoutes) {
         const found = routeByIdMap.get(sr.id);
@@ -563,6 +665,7 @@ function renderSelectedRoutes() {
     rmBtn.textContent = "×";
     rmBtn.addEventListener("click", () => {
       selectedRoutes = selectedRoutes.filter(item => item.id !== r.id);
+      pruneRouteRegionOverrides();
       renderSelectedRoutes();
     });
 
@@ -575,6 +678,7 @@ function renderSelectedRoutes() {
     row.append(rmBtn, text);
     box.appendChild(row);
   }
+  pruneRouteRegionOverrides();
 }
 
 function addRouteCodesFromText(rawText) {
@@ -840,7 +944,7 @@ function applyDailyDayTypes(rawItems, dates, validDateSet, includeNoData, extraH
 }
 
 async function fetchPeriodForRoutes({
-  mode, serviceKey, routes, sggList, year, month, divisorDays,
+  mode, serviceKey, routes, baseSggList, overridesMap, year, month, divisorDays,
   startStr, endStr, includeNoData, extraHolidays,
   onStep, cacheOnly = false,
 }) {
@@ -851,9 +955,9 @@ async function fetchPeriodForRoutes({
     const dateVal = mode === "annual" ? String(year) : `${year}${String(month).padStart(2, "0")}`;
     const defaultDays = getDefaultDays(mode, year, month);
     const calcDays = divisorDays > 0 ? divisorDays : defaultDays;
-    const calDayCounts = countCalendarDayTypes(mode, year, month);
 
     for (const route of routes) {
+      const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap);
       const items = [];
       for (const sggRaw of sggList) {
         const sggCd = String(sggRaw);
@@ -865,7 +969,7 @@ async function fetchPeriodForRoutes({
       routeDataMap.set(route.id, {
         route,
         rawItems: items,
-        meta: { dateVal, calcDays, calDayCounts },
+        meta: { dateVal, calcDays },
       });
     }
     return { routeDataMap, failedCount, periodTag: dateVal };
@@ -874,6 +978,7 @@ async function fetchPeriodForRoutes({
   // daily
   const dates = generateDates(startStr, endStr);
   for (const route of routes) {
+    const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap);
     const items = [];
     const validDates = new Set();
     for (const { ymd } of dates) {
@@ -905,12 +1010,11 @@ async function fetchPeriodForRoutes({
   };
 }
 
-// --- Aggregation, Multi-Route, YoY, DailyAvg, Ops Metrics ---
+// --- Aggregation, Multi-Route, YoY, DailyAvg, Manual Per-Vehicle / Per-Trip ---
 function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, useTimeZone) {
   const nmMap = new Map();
   const groupMap = new Map();
   const utOrderMap = new Map();
-  // 전년 비교용: 정류장 코드(sttnId) 기준 합산 맵
   const bySttnMap = new Map();
 
   const totalRaw = {
@@ -960,7 +1064,6 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
       g.tzGoff[tz] = (g.tzGoff[tz] || 0) + goff;
     }
 
-    // sttnId 기준 (전년 비교 매칭용)
     const stMatchKey = useUserType ? `${sttnId}|${utCd}|${utNm}` : sttnId;
     if (!bySttnMap.has(stMatchKey)) {
       bySttnMap.set(stMatchKey, {
@@ -1069,47 +1172,75 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
   };
 }
 
-function calcMetricValues(totalRaw, mode, meta, useDailyAvg, opsSet) {
-  const out = {};
-  if (!opsSet) return out;
-  if (mode === "annual" || mode === "monthly") {
-    const cal = meta.calDayCounts || { all: 0, weekday: 0, sat: 0, holiday: 0 };
-    const totalSupply = cal.weekday * opsSet.weekday + cal.sat * opsSet.sat + cal.holiday * opsSet.holiday;
-    if (useDailyAvg) {
-      const wAvg = cal.all > 0 ? totalSupply / cal.all : 0;
-      const dailyRide = totalRaw.ride / (meta.calcDays || 1);
-      out["승차"] = wAvg > 0 ? dailyRide / wAvg : null;
-    } else {
-      out["승차"] = totalSupply > 0 ? totalRaw.ride / totalSupply : null;
-    }
-    out["하차"] = null;
-  } else {
-    const c = meta.calcDayCounts || { all: 0, weekday: 0, sat: 0, holiday: 0 };
-    const totalSupply = c.weekday * opsSet.weekday + c.sat * opsSet.sat + c.holiday * opsSet.holiday;
-    out["전체 승차"] = totalSupply > 0 ? totalRaw.ride / totalSupply : null;
-    out["평일 승차"] = (c.weekday > 0 && opsSet.weekday > 0) ? totalRaw.weekday.ride / (c.weekday * opsSet.weekday) : null;
-    out["토 승차"] = (c.sat > 0 && opsSet.sat > 0) ? totalRaw.sat.ride / (c.sat * opsSet.sat) : null;
-    out["공 승차"] = (c.holiday > 0 && opsSet.holiday > 0) ? totalRaw.holiday.ride / (c.holiday * opsSet.holiday) : null;
-    out["전체 하차"] = null;
-    out["평일 하차"] = null;
-    out["토 하차"] = null;
-    out["공 하차"] = null;
-  }
-  return out;
-}
-
 function computeYoYValue(curVal, prevVal, usePercent) {
   if (curVal === null || curVal === undefined || prevVal === null || prevVal === undefined) {
     return null;
   }
   if (usePercent) {
     if (prevVal === 0) return null;
-    return (curVal - prevVal) / prevVal; // ratio (e.g. 0.123 = +12.3%)
+    return (curVal - prevVal) / prevVal;
   }
   return curVal - prevVal;
 }
 
-function buildMultiRouteViewData(result, useDailyAvg, useUserType, useTimeZone, usePercent, ops) {
+function buildManualMetricRow({
+  routeId, metricType, label, basePairs, numericCols, diffCols, diffBaseMap,
+  curTotalVals, prevTotalVals, useUserType, usePercent,
+}) {
+  const row = {
+    "정류장 코드": "",
+    "정류장 순번": null,
+    "정류장 명칭": label,
+    _rowType: "metric",
+    _routeId: routeId,
+    _metricType: metricType,
+    _isMetric: true,
+    _curTotalVals: curTotalVals,
+    _prevTotalVals: prevTotalVals,
+  };
+  if (useUserType) row["이용자 유형"] = "";
+
+  const pairByRide = new Map();
+  const pairByGoff = new Map();
+  for (const [rCol, gCol] of basePairs) {
+    pairByRide.set(rCol, gCol);
+    pairByGoff.set(gCol, rCol);
+  }
+
+  for (const col of numericCols) {
+    if (diffCols.has(col)) {
+      const base = diffBaseMap.get(col);
+      if (pairByRide.has(base)) {
+        const gCol = pairByRide.get(base);
+        const denom = getManualOpsValue(routeId, metricType, gCol);
+        if (denom !== null && prevTotalVals) {
+          row[col] = computeYoYValue(
+            curTotalVals[base] / denom,
+            prevTotalVals[base] / denom,
+            usePercent
+          );
+        } else {
+          row[col] = null;
+        }
+      } else {
+        row[col] = null;
+      }
+    } else if (pairByGoff.has(col)) {
+      row[col] = getManualOpsValue(routeId, metricType, col);
+    } else if (pairByRide.has(col)) {
+      const gCol = pairByRide.get(col);
+      const denom = getManualOpsValue(routeId, metricType, gCol);
+      row[col] = denom !== null ? (curTotalVals[col] / denom) : null;
+    } else {
+      row[col] = null;
+    }
+  }
+  return row;
+}
+
+function buildMultiRouteViewData(
+  result, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip
+) {
   const { mode, routes, curRouteMap, prevRouteMap, compareYoY } = result;
   const idCols = ["정류장 코드", "정류장 순번", "정류장 명칭"];
   if (useUserType) idCols.push("이용자 유형");
@@ -1126,9 +1257,12 @@ function buildMultiRouteViewData(result, useDailyAvg, useUserType, useTimeZone, 
   const diffSuffix = usePercent ? " 증감(%)" : " 증감";
   const numericCols = [];
   const diffCols = new Set();
-  const diffBaseMap = new Map(); // diffCol -> baseCol
+  const diffBaseMap = new Map();
+  const rideToDiffMap = new Map();
+  const goffToRideMap = new Map();
 
   for (const [rCol, gCol] of basePairs) {
+    goffToRideMap.set(gCol, rCol);
     numericCols.push(rCol, gCol);
     if (compareYoY) {
       const dr = `${rCol}${diffSuffix}`;
@@ -1138,6 +1272,7 @@ function buildMultiRouteViewData(result, useDailyAvg, useUserType, useTimeZone, 
       diffCols.add(dg);
       diffBaseMap.set(dr, rCol);
       diffBaseMap.set(dg, gCol);
+      rideToDiffMap.set(rCol, dr);
     }
   }
   if (useTimeZone) {
@@ -1161,7 +1296,7 @@ function buildMultiRouteViewData(result, useDailyAvg, useUserType, useTimeZone, 
 
     const routeDisplayNo = route.no || route.id;
 
-    // 1. 노선 총합 행 (맨 위, 정류장 코드+순번 가로 병합하여 노선번호 표기)
+    // 1. 노선 총합 행
     const curTotalVals = curAgg.calcValues(curAgg.totalRaw);
     const prevTotalVals = prevAgg ? prevAgg.calcValues(prevAgg.totalRaw) : null;
     const totalRow = {
@@ -1184,59 +1319,41 @@ function buildMultiRouteViewData(result, useDailyAvg, useUserType, useTimeZone, 
     }
     rows.push(totalRow);
 
-    // 2. 대당 승차량 행 (총합 바로 아래)
-    if (ops.veh) {
-      const curVehVals = calcMetricValues(curAgg.totalRaw, mode, curEntry.meta, useDailyAvg, ops.veh);
-      const prevVehVals = prevAgg ? calcMetricValues(prevAgg.totalRaw, mode, prevEntry.meta, useDailyAvg, ops.veh) : null;
-      const vehRow = {
-        "정류장 코드": "",
-        "정류장 순번": null,
-        "정류장 명칭": "대당 승차량",
-        _rowType: "metric",
-        _routeId: route.id,
-        _isMetric: true,
-      };
-      if (useUserType) vehRow["이용자 유형"] = "";
-      for (const col of numericCols) {
-        if (diffCols.has(col)) {
-          const base = diffBaseMap.get(col);
-          vehRow[col] = (prevVehVals && curVehVals[base] != null && prevVehVals[base] != null)
-            ? computeYoYValue(curVehVals[base], prevVehVals[base], usePercent)
-            : null;
-        } else {
-          vehRow[col] = curVehVals[col] !== undefined ? curVehVals[col] : null;
-        }
-      }
-      rows.push(vehRow);
+    // 2. 대당 승차량 행 (체크 시, 하차 칼럼에 운행대수 직접 입력)
+    if (showPerVehicle) {
+      rows.push(buildManualMetricRow({
+        routeId: route.id,
+        metricType: "veh",
+        label: "대당 승차량",
+        basePairs,
+        numericCols,
+        diffCols,
+        diffBaseMap,
+        curTotalVals,
+        prevTotalVals,
+        useUserType,
+        usePercent,
+      }));
     }
 
-    // 3. 회당 승차량 행 (대당 승차량 바로 아래)
-    if (ops.trip) {
-      const curTripVals = calcMetricValues(curAgg.totalRaw, mode, curEntry.meta, useDailyAvg, ops.trip);
-      const prevTripVals = prevAgg ? calcMetricValues(prevAgg.totalRaw, mode, prevEntry.meta, useDailyAvg, ops.trip) : null;
-      const tripRow = {
-        "정류장 코드": "",
-        "정류장 순번": null,
-        "정류장 명칭": "회당 승차량",
-        _rowType: "metric",
-        _routeId: route.id,
-        _isMetric: true,
-      };
-      if (useUserType) tripRow["이용자 유형"] = "";
-      for (const col of numericCols) {
-        if (diffCols.has(col)) {
-          const base = diffBaseMap.get(col);
-          tripRow[col] = (prevTripVals && curTripVals[base] != null && prevTripVals[base] != null)
-            ? computeYoYValue(curTripVals[base], prevTripVals[base], usePercent)
-            : null;
-        } else {
-          tripRow[col] = curTripVals[col] !== undefined ? curTripVals[col] : null;
-        }
-      }
-      rows.push(tripRow);
+    // 3. 회당 승차량 행 (체크 시, 하차 칼럼에 운행횟수 직접 입력)
+    if (showPerTrip) {
+      rows.push(buildManualMetricRow({
+        routeId: route.id,
+        metricType: "trip",
+        label: "회당 승차량",
+        basePairs,
+        numericCols,
+        diffCols,
+        diffBaseMap,
+        curTotalVals,
+        prevTotalVals,
+        useUserType,
+        usePercent,
+      }));
     }
 
-    // 4. 이용자 유형별 총합 행 (이용자 유형별 체크 시)
+    // 4. 이용자 유형별 총합 행
     if (useUserType) {
       for (const utNm of curAgg.utOrder) {
         const curUtRaw = curAgg.utTotalsRaw.get(utNm);
@@ -1266,7 +1383,7 @@ function buildMultiRouteViewData(result, useDailyAvg, useUserType, useTimeZone, 
       }
     }
 
-    // 5. 개별 정류장 행 (전년 비교 시 무조건 동일 정류장 코드 sttnId 기준 매칭)
+    // 5. 개별 정류장 행
     for (const g of curAgg.sortedGroups) {
       const curVals = curAgg.calcValues(g);
       const stMatchKey = useUserType ? `${g.sttnId}|${g.utCd}|${g.utNm}` : g.sttnId;
@@ -1295,7 +1412,7 @@ function buildMultiRouteViewData(result, useDailyAvg, useUserType, useTimeZone, 
     }
   }
 
-  return { columns, numericCols, diffCols, rows };
+  return { columns, basePairs, numericCols, diffCols, diffBaseMap, rideToDiffMap, goffToRideMap, rows };
 }
 
 function getStationMergeKey(row) {
@@ -1304,12 +1421,12 @@ function getStationMergeKey(row) {
   return `${row._routeId}|${row._rowType}|${row["정류장 코드"]}|${seq}|${row["정류장 명칭"]}`;
 }
 
-function formatCellHtml(val, isDiff, isMetric, usePercent) {
+function formatNumericDisplay(val, isDiff, isMetric, usePercent) {
   if (val === null || val === undefined || val === "") {
-    return `<td class="num diff-muted">-</td>`;
+    return { text: "-", cls: "diff-muted" };
   }
   const num = Number(val);
-  if (!Number.isFinite(num)) return `<td class="num diff-muted">-</td>`;
+  if (!Number.isFinite(num)) return { text: "-", cls: "diff-muted" };
 
   if (isDiff) {
     if (usePercent) {
@@ -1317,7 +1434,7 @@ function formatCellHtml(val, isDiff, isMetric, usePercent) {
       const rounded = Math.round(pct * 10) / 10;
       const sign = rounded > 0 ? "+" : "";
       const cls = rounded > 0 ? "diff-pos" : (rounded < 0 ? "diff-neg" : "diff-muted");
-      return `<td class="num ${cls}">${sign}${rounded.toFixed(1)}%</td>`;
+      return { text: `${sign}${rounded.toFixed(1)}%`, cls };
     }
     const rounded = isMetric ? Math.round(num * 10) / 10 : Math.round(num);
     const sign = rounded > 0 ? "+" : "";
@@ -1325,13 +1442,65 @@ function formatCellHtml(val, isDiff, isMetric, usePercent) {
     const txt = isMetric
       ? `${sign}${rounded.toLocaleString("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`
       : `${sign}${rounded.toLocaleString("ko-KR")}`;
-    return `<td class="num ${cls}">${txt}</td>`;
+    return { text: txt, cls };
   }
 
   if (isMetric) {
-    return `<td class="num">${num.toLocaleString("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</td>`;
+    return {
+      text: num.toLocaleString("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+      cls: "",
+    };
   }
-  return `<td class="num">${Math.round(num).toLocaleString("ko-KR")}</td>`;
+  return { text: Math.round(num).toLocaleString("ko-KR"), cls: "" };
+}
+
+function formatCellHtml(val, isDiff, isMetric, usePercent, extraAttrs = "") {
+  const { text, cls } = formatNumericDisplay(val, isDiff, isMetric, usePercent);
+  const fullCls = cls ? `num ${cls}` : "num";
+  return `<td class="${fullCls}"${extraAttrs}>${escapeHtml(text)}</td>`;
+}
+
+// 전체 펼침 기준으로 각 칼럼 너비 측정 후 고정 (접기/펼치기 시 너비 변동 방지)
+function lockExpandedColumnWidths(table) {
+  table.style.tableLayout = "auto";
+  table.style.width = "max-content";
+  const oldColgroup = table.querySelector("colgroup");
+  if (oldColgroup) oldColgroup.remove();
+
+  const headerCells = table.querySelectorAll("thead th");
+  if (!headerCells.length) return;
+
+  const widths = [];
+  let totalWidth = 0;
+  headerCells.forEach(th => {
+    const w = Math.ceil(th.getBoundingClientRect().width);
+    widths.push(w);
+    totalWidth += w;
+  });
+
+  const colgroup = document.createElement("colgroup");
+  for (const w of widths) {
+    const col = document.createElement("col");
+    col.style.width = `${w}px`;
+    colgroup.appendChild(col);
+  }
+  table.insertBefore(colgroup, table.firstChild);
+  table.style.width = `${totalWidth}px`;
+  table.style.tableLayout = "fixed";
+}
+
+function applyCollapsedRowStates(table) {
+  table.querySelectorAll("tbody tr").forEach(tr => {
+    const rid = tr.dataset.routeId;
+    if (!rid) return;
+    const isCollapsed = collapsedRoutes.has(rid);
+    if (tr.dataset.toggleRoute) {
+      const icon = tr.querySelector(".fold-icon");
+      if (icon) icon.textContent = isCollapsed ? "▶" : "▼";
+    } else {
+      tr.classList.toggle("hidden-row", isCollapsed);
+    }
+  });
 }
 
 function renderResultTable() {
@@ -1351,15 +1520,17 @@ function renderResultTable() {
   const useDailyAvg = document.getElementById("toggleDailyAvg").checked;
   const useUserType = document.getElementById("toggleUserType").checked;
   const useTimeZone = document.getElementById("toggleTimeZone").checked;
+  const showPerVehicle = document.getElementById("togglePerVehicle").checked;
+  const showPerTrip = document.getElementById("togglePerTrip").checked;
   const usePercent = lastResult.compareYoY && document.getElementById("togglePercent").checked;
-  const ops = getOpsInputs();
 
   percentWrap.style.display = lastResult.compareYoY ? "inline-flex" : "none";
 
-  const { columns, numericCols, diffCols, rows } = buildMultiRouteViewData(
-    lastResult, useDailyAvg, useUserType, useTimeZone, usePercent, ops
+  const view = buildMultiRouteViewData(
+    lastResult, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip
   );
-  lastResult.currentView = { columns, numericCols, diffCols, rows, useUserType, usePercent };
+  const { columns, numericCols, diffCols, diffBaseMap, goffToRideMap, rows } = view;
+  lastResult.currentView = { ...view, useUserType, usePercent };
 
   const table = document.getElementById("resultTable");
   if (!rows.length) {
@@ -1394,36 +1565,38 @@ function renderResultTable() {
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
-    const isCollapsed = collapsedRoutes.has(r._routeId);
     const trClasses = [];
     if (r._rowType === "routeTotal") {
       trClasses.push("total-row", "route-total-row");
     } else if (r._rowType === "utTotal") {
       trClasses.push("total-row");
-      if (isCollapsed) trClasses.push("hidden-row");
     } else if (r._rowType === "metric") {
       trClasses.push("metric-row");
-      if (isCollapsed) trClasses.push("hidden-row");
-    } else {
-      if (isCollapsed) trClasses.push("hidden-row");
     }
 
-    const dataAttr = r._rowType === "routeTotal"
-      ? ` data-toggle-route="${escapeHtml(r._routeId)}"`
-      : "";
-    html += `<tr class="${trClasses.join(" ")}"${dataAttr}>`;
+    const attrs = [`data-route-id="${escapeHtml(r._routeId)}"`, `data-row-index="${i}"`];
+    if (r._rowType === "routeTotal") {
+      attrs.push(`data-toggle-route="${escapeHtml(r._routeId)}"`);
+    }
+    html += `<tr class="${trClasses.join(" ")}" ${attrs.join(" ")}>`;
 
     for (let cIdx = 0; cIdx < columns.length; cIdx++) {
       const col = columns[cIdx];
 
-      // 노선 총합 행: 정류장 코드 + 정류장 순번 가로 병합 후 노선번호 표기
       if (r._rowType === "routeTotal") {
         if (col === "정류장 코드") {
-          const icon = isCollapsed ? "▶" : "▼";
-          html += `<td class="ctr" colspan="2"><span class="fold-icon">${icon}</span>${escapeHtml(r._routeNo)}</td>`;
+          html += `<td class="ctr" colspan="2"><span class="fold-icon">▼</span>${escapeHtml(r._routeNo)}</td>`;
           continue;
         }
         if (col === "정류장 순번") continue;
+      }
+
+      if (r._rowType === "metric" && goffToRideMap.has(col)) {
+        const rideCol = goffToRideMap.get(col);
+        const placeholder = r._metricType === "veh" ? "대수" : "횟수";
+        const valStr = r[col] !== null && r[col] !== undefined ? String(r[col]) : "";
+        html += `<td class="num ops-input-cell"><input type="number" class="ops-cell-input" min="0" step="any" placeholder="${placeholder}" value="${escapeHtml(valStr)}" data-row-index="${i}" data-route-id="${escapeHtml(r._routeId)}" data-metric-type="${escapeHtml(r._metricType)}" data-goff-col="${escapeHtml(col)}" data-ride-col="${escapeHtml(rideCol)}" /></td>`;
+        continue;
       }
 
       if (useUserType && mergeCols.has(col) && (r._rowType === "station" || r._rowType === "utTotal")) {
@@ -1433,7 +1606,18 @@ function renderResultTable() {
         const cls = col === "정류장 순번" ? "ctr" : "txt";
         html += `<td class="${cls}"${span > 1 ? ` rowspan="${span}"` : ""}>${escapeHtml(val)}</td>`;
       } else if (numSet.has(col)) {
-        html += formatCellHtml(r[col], diffCols.has(col), r._isMetric, usePercent);
+        let extraAttrs = "";
+        if (r._rowType === "metric") {
+          if (diffCols.has(col)) {
+            const base = diffBaseMap.get(col);
+            if (base && !goffToRideMap.has(base)) {
+              extraAttrs = ` data-metric-diff-for="${escapeHtml(base)}"`;
+            }
+          } else {
+            extraAttrs = ` data-metric-val-for="${escapeHtml(col)}"`;
+          }
+        }
+        html += formatCellHtml(r[col], diffCols.has(col), r._isMetric, usePercent, extraAttrs);
       } else {
         const val = r[col] === null || r[col] === undefined ? "" : String(r[col]);
         const cls = col === "정류장 순번" ? "ctr" : "txt";
@@ -1444,10 +1628,63 @@ function renderResultTable() {
   }
 
   html += "</tbody>";
-  table.innerHTML = html;
   togglesEl.style.display = "flex";
   downloadBtn.style.display = "inline-block";
   tableWrap.style.display = "block";
+  table.innerHTML = html;
+
+  // 전체 펼친 상태로 칼럼 너비를 고정한 뒤 접힘 상태 반영
+  lockExpandedColumnWidths(table);
+  applyCollapsedRowStates(table);
+}
+
+function handleOpsCellInput(inputEl) {
+  if (!lastResult || !lastResult.currentView) return;
+  const rowIndex = Number(inputEl.dataset.rowIndex);
+  const routeId = inputEl.dataset.routeId;
+  const metricType = inputEl.dataset.metricType;
+  const goffCol = inputEl.dataset.goffCol;
+  const rideCol = inputEl.dataset.rideCol;
+
+  const { rows, rideToDiffMap, usePercent } = lastResult.currentView;
+  const row = rows[rowIndex];
+  if (!row || row._rowType !== "metric") return;
+
+  const denom = setManualOpsValue(routeId, metricType, goffCol, inputEl.value);
+  row[goffCol] = denom;
+
+  const curRide = row._curTotalVals ? row._curTotalVals[rideCol] : null;
+  const prevRide = row._prevTotalVals ? row._prevTotalVals[rideCol] : null;
+
+  const newVal = (denom !== null && curRide !== null && curRide !== undefined)
+    ? (curRide / denom)
+    : null;
+  row[rideCol] = newVal;
+
+  const tr = inputEl.closest("tr");
+  if (!tr) return;
+
+  const valTd = [...tr.children].find(td => td.dataset.metricValFor === rideCol);
+  if (valTd) {
+    const disp = formatNumericDisplay(newVal, false, true, usePercent);
+    valTd.className = disp.cls ? `num ${disp.cls}` : "num";
+    valTd.textContent = disp.text;
+  }
+
+  const diffCol = rideToDiffMap.get(rideCol);
+  if (diffCol) {
+    const newDiff = (denom !== null && curRide !== null && prevRide !== null && prevRide !== undefined)
+      ? computeYoYValue(curRide / denom, prevRide / denom, usePercent)
+      : null;
+    row[diffCol] = newDiff;
+
+    const diffTd = [...tr.children].find(td => td.dataset.metricDiffFor === rideCol);
+    if (diffTd) {
+      const disp = formatNumericDisplay(newDiff, true, true, usePercent);
+      diffTd.className = disp.cls ? `num ${disp.cls}` : "num";
+      diffTd.textContent = disp.text;
+    }
+  }
 }
 
 // --- Excel Download (ExcelJS + 노선별 아웃라인 그룹화 + 수식 인젝션 방어) ---
@@ -1465,10 +1702,9 @@ function safeExcelCell(val) {
 
 async function downloadExcel() {
   if (!lastResult || !lastResult.currentView || !lastResult.currentView.rows.length) return;
-  const { columns, numericCols, diffCols, rows, useUserType, usePercent } = lastResult.currentView;
+  const { columns, numericCols, diffCols, goffToRideMap, rows, useUserType, usePercent } = lastResult.currentView;
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("집계결과");
-  // 요약(노선 총합) 행이 위에 있고 하위 정류장 행이 아래로 접히도록 설정
   ws.properties.outlineProperties = { summaryBelow: false, summaryRight: false };
 
   ws.addRow(columns);
@@ -1507,6 +1743,13 @@ async function downloadExcel() {
           } else {
             cell.numFmt = r._isMetric ? "+#,##0.0;-#,##0.0;0.0" : "+#,##0;-#,##0;0";
           }
+          if (cell.value > 0) {
+            cell.font = { ...(cell.font || {}), color: { argb: "FF00A651" } };
+          } else if (cell.value < 0) {
+            cell.font = { ...(cell.font || {}), color: { argb: "FFDC2626" } };
+          }
+        } else if (r._rowType === "metric" && goffToRideMap.has(col)) {
+          cell.numFmt = Number.isInteger(cell.value) ? "#,##0" : "#,##0.##";
         } else {
           cell.numFmt = r._isMetric ? "#,##0.0" : "#,##0";
         }
@@ -1543,7 +1786,6 @@ async function downloadExcel() {
     ws.getColumn(colIndexMap["이용자 유형"]).width = pxToExcelWidth(170);
   }
 
-  // 원본데이터 시트 (모든 조회 노선 통합)
   const allRaw = [];
   for (const route of lastResult.routes) {
     const entry = lastResult.curRouteMap.get(route.id);
@@ -1656,6 +1898,183 @@ function renderRouteSearch(keyword) {
       </tr>
     `;
   }).join("");
+}
+
+// --- Route-Specific Region Adjustment Modal ---
+function ensureDraftOverride(routeId) {
+  let ov = dialogRouteRegionDraft.get(routeId);
+  if (!ov) {
+    ov = { add: [], remove: [] };
+    dialogRouteRegionDraft.set(routeId, ov);
+  }
+  return ov;
+}
+
+function renderRouteRegionModal() {
+  const container = document.getElementById("routeRegionList");
+  container.innerHTML = "";
+
+  if (!selectedRoutes.length) {
+    const empty = document.createElement("div");
+    empty.className = "history-empty";
+    empty.textContent = "먼저 노선 코드를 1개 이상 선택해 주세요.";
+    container.appendChild(empty);
+    return;
+  }
+
+  const baseCodes = parseCodes(document.getElementById("sggInput").value);
+  const baseSet = new Set(baseCodes);
+
+  for (const r of selectedRoutes) {
+    const ov = dialogRouteRegionDraft.get(r.id) || { add: [], remove: [] };
+    const removeSet = new Set(ov.remove || []);
+    const extraAdds = (ov.add || []).filter(c => !baseSet.has(c));
+    const effCount = baseCodes.filter(c => !removeSet.has(c)).length + extraAdds.length;
+
+    const card = document.createElement("div");
+    card.className = "rr-card";
+
+    const head = document.createElement("div");
+    head.className = "rr-card-head";
+
+    const titleWrap = document.createElement("div");
+    const label = [r.no, r.nm].filter(Boolean).join(" ") || r.id;
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "rr-route-title";
+    titleSpan.textContent = `${label} (${r.id})`;
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "rr-route-meta";
+    metaSpan.textContent = `적용 지역 ${effCount}건`;
+    titleWrap.append(titleSpan, metaSpan);
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "btn btn-sm";
+    resetBtn.textContent = "기본값 복원";
+    resetBtn.addEventListener("click", () => {
+      dialogRouteRegionDraft.delete(r.id);
+      renderRouteRegionModal();
+    });
+
+    head.append(titleWrap, resetBtn);
+    card.appendChild(head);
+
+    // 기본 지역코드 포함/제외 토글
+    const baseSec = document.createElement("div");
+    const baseLabel = document.createElement("div");
+    baseLabel.className = "rr-section-label";
+    baseLabel.textContent = baseCodes.length
+      ? "기본 지역코드 (클릭하여 제외/복원)"
+      : "기본 지역코드가 비어 있습니다.";
+    baseSec.appendChild(baseLabel);
+
+    if (baseCodes.length) {
+      const chipRow = document.createElement("div");
+      chipRow.className = "rr-chip-row";
+      for (const code of baseCodes) {
+        const isRemoved = removeSet.has(code);
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = `rr-chip ${isRemoved ? "base-excluded" : "base-included"}`;
+        chip.textContent = formatRegionLabel(code);
+        chip.title = isRemoved ? "클릭하여 다시 포함" : "클릭하여 이 노선에서 제외";
+        chip.addEventListener("click", () => {
+          const targetOv = ensureDraftOverride(r.id);
+          const idx = targetOv.remove.indexOf(code);
+          if (idx >= 0) targetOv.remove.splice(idx, 1);
+          else targetOv.remove.push(code);
+          renderRouteRegionModal();
+        });
+        chipRow.appendChild(chip);
+      }
+      baseSec.appendChild(chipRow);
+    }
+    card.appendChild(baseSec);
+
+    // 노선별 추가 지역코드
+    const addSec = document.createElement("div");
+    const addLabel = document.createElement("div");
+    addLabel.className = "rr-section-label";
+    addLabel.textContent = "이 노선에 추가된 지역코드";
+    addSec.appendChild(addLabel);
+
+    if (extraAdds.length) {
+      const addRow = document.createElement("div");
+      addRow.className = "rr-chip-row";
+      addRow.style.marginBottom = "6px";
+      for (const code of extraAdds) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "rr-chip extra-added";
+        chip.textContent = `+ ${formatRegionLabel(code)} ×`;
+        chip.title = "클릭하여 추가 지역코드 삭제";
+        chip.addEventListener("click", () => {
+          const targetOv = ensureDraftOverride(r.id);
+          targetOv.add = targetOv.add.filter(c => c !== code);
+          renderRouteRegionModal();
+        });
+        addRow.appendChild(chip);
+      }
+      addSec.appendChild(addRow);
+    }
+
+    const inputRow = document.createElement("div");
+    inputRow.className = "rr-add-row";
+
+    const addInput = document.createElement("input");
+    addInput.type = "text";
+    addInput.className = "rr-add-input";
+    addInput.placeholder = "추가할 지역코드 입력 (공백/쉼표 구분)";
+    addInput.autocomplete = "off";
+
+    const doAddFromInput = () => {
+      const codes = parseCodes(addInput.value);
+      if (!codes.length) return;
+      const targetOv = ensureDraftOverride(r.id);
+      for (const c of codes) {
+        if (baseSet.has(c)) {
+          targetOv.remove = targetOv.remove.filter(x => x !== c);
+        } else if (!targetOv.add.includes(c)) {
+          targetOv.add.push(c);
+        }
+      }
+      addInput.value = "";
+      renderRouteRegionModal();
+    };
+
+    addInput.addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        doAddFromInput();
+      }
+    });
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn btn-sm";
+    addBtn.textContent = "추가";
+    addBtn.addEventListener("click", doAddFromInput);
+
+    const pickBtn = document.createElement("button");
+    pickBtn.type = "button";
+    pickBtn.className = "btn btn-sm";
+    pickBtn.textContent = "목록에서 선택";
+    pickBtn.addEventListener("click", () => {
+      regionModalTargetRouteId = r.id;
+      const curOv = dialogRouteRegionDraft.get(r.id);
+      dialogCodes = curOv ? [...(curOv.add || []).filter(c => !baseSet.has(c))] : [];
+      document.getElementById("regionModalTitle").textContent = `지역코드 추가 (${r.no || r.id})`;
+      document.getElementById("regionSearchInput").value = "";
+      renderRegionSearch("");
+      document.getElementById("regionModal").classList.add("open");
+    });
+
+    inputRow.append(addInput, addBtn, pickBtn);
+    addSec.appendChild(inputRow);
+    card.appendChild(addSec);
+
+    container.appendChild(card);
+  }
 }
 
 // --- Region Picker Modal (띄어쓰기/쉼표 OR 검색 지원) ---
@@ -1783,6 +2202,8 @@ function renderHistoryModal() {
       ? `${item.startStr} ~ ${item.endStr}`
       : (item.mode === "monthly" ? `${item.year}-${String(item.month).padStart(2, "0")}` : `${item.year}년`);
     const yoyTag = item.compareYoY ? " · 전년비교" : "";
+    const hasOv = item.routeRegionOverrides && Object.keys(item.routeRegionOverrides).length > 0;
+    const ovTag = hasOv ? " · 노선별 지역조정" : "";
 
     const title = document.createElement("div");
     title.className = "history-title";
@@ -1790,7 +2211,7 @@ function renderHistoryModal() {
 
     const sub = document.createElement("div");
     sub.className = "history-sub";
-    sub.textContent = `기간: ${periodLabel} · 지역 ${item.sggList.length}건 · 저장 ${formatHistoryTime(item.ts)}`;
+    sub.textContent = `기간: ${periodLabel} · 지역 ${item.sggList.length}건${ovTag} · 저장 ${formatHistoryTime(item.ts)}`;
 
     main.append(title, sub);
     main.addEventListener("click", () => restoreFromHistory(item));
@@ -1816,14 +2237,14 @@ async function restoreFromHistory(entry) {
   document.getElementById("historyModal").classList.remove("open");
   showError("");
 
-  // 사이드바 입력 상태 복원
   const modeRadio = document.querySelector(`input[name="mode"][value="${entry.mode}"]`);
   if (modeRadio) modeRadio.checked = true;
   updateModeVisibility();
 
   selectedRoutes = entry.routes.map(r => makeRouteEntry(r.id, r.no, r.nm));
-  renderSelectedRoutes();
+  routeRegionOverrides = deserializeOverridesObj(entry.routeRegionOverrides);
   document.getElementById("sggInput").value = entry.sggList.join(" ");
+  renderSelectedRoutes();
   document.getElementById("compareYoY").checked = !!entry.compareYoY;
 
   if (entry.mode === "annual") {
@@ -1840,12 +2261,12 @@ async function restoreFromHistory(entry) {
     document.getElementById("extraHolidays").value = (entry.extraHolidays || []).join(" ");
   }
 
-  // 캐시에서 즉시 조합 (API 미호출)
   const curRes = await fetchPeriodForRoutes({
     mode: entry.mode,
     serviceKey: "",
     routes: selectedRoutes,
-    sggList: entry.sggList,
+    baseSggList: entry.sggList,
+    overridesMap: routeRegionOverrides,
     year: entry.year,
     month: entry.month,
     divisorDays: entry.divisorDays,
@@ -1864,7 +2285,8 @@ async function restoreFromHistory(entry) {
       ...prevArgs,
       serviceKey: "",
       routes: selectedRoutes,
-      sggList: entry.sggList,
+      baseSggList: entry.sggList,
+      overridesMap: routeRegionOverrides,
       includeNoData: entry.includeNoData,
       extraHolidays: entry.extraHolidays || [],
       cacheOnly: true,
@@ -1879,8 +2301,6 @@ async function restoreFromHistory(entry) {
     return;
   }
 
-  const firstId = selectedRoutes[0] ? (selectedRoutes[0].no || selectedRoutes[0].id) : "bus";
-  const filePrefix = selectedRoutes.length > 1 ? `${firstId}_외${selectedRoutes.length - 1}` : firstId;
   collapsedRoutes = new Set();
   lastResult = {
     mode: entry.mode,
@@ -1888,7 +2308,7 @@ async function restoreFromHistory(entry) {
     curRouteMap: curRes.routeDataMap,
     prevRouteMap,
     compareYoY: !!entry.compareYoY,
-    filename: `${filePrefix}_${curRes.periodTag}.xlsx`,
+    filename: buildResultFilename(selectedRoutes, curRes.periodTag),
   };
   renderResultTable();
 
@@ -1947,7 +2367,8 @@ function setProgress(cur, total) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  // Default daily / monthly / annual dates (KST 09:00 update 기준 26일 전)
+  buildRegionNameMap();
+
   const kstNow = new Date(Date.now() + 9 * 60 * 60 * 1000);
   const offsetDays = kstNow.getUTCHours() < 9 ? 27 : 26;
   const targetKst = new Date(kstNow.getTime() - offsetDays * 86400000);
@@ -2017,7 +2438,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("monthlyYear").addEventListener("change", syncMonthlyDays);
   document.getElementById("monthlyMonth").addEventListener("change", syncMonthlyDays);
 
-  // 연도별/월별 기준 일수 변경 시 즉시 재계산
   const recalcDays = modeTarget => e => {
     const val = Number(e.target.value);
     if (lastResult && lastResult.mode === modeTarget && Number.isFinite(val) && val > 0) {
@@ -2032,21 +2452,14 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("monthlyDays").addEventListener("input", recalcDays("monthly"));
   document.getElementById("monthlyDays").addEventListener("change", recalcDays("monthly"));
 
-  // 운행 대수/횟수 입력 변경 시 즉시 재계산
-  for (const id of ["vehWeekday", "vehSat", "vehHoliday", "tripWeekday", "tripSat", "tripHoliday"]) {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener("input", () => { if (lastResult) renderResultTable(); });
-      el.addEventListener("change", () => { if (lastResult) renderResultTable(); });
-    }
-  }
+  document.getElementById("sggInput").addEventListener("input", updateRouteRegionButtonBadge);
+  document.getElementById("sggInput").addEventListener("change", updateRouteRegionButtonBadge);
 
   document.querySelectorAll('input[name="mode"]').forEach(el => {
     el.addEventListener("change", updateModeVisibility);
   });
   updateModeVisibility();
 
-  // Route direct input (Enter로 목록 추가)
   document.getElementById("routeIdInput").addEventListener("keydown", e => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -2056,7 +2469,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Password show/hide & traffic refresh on API key input
   document.getElementById("pwToggleBtn").addEventListener("click", () => {
     const inp = document.getElementById("apiKeyInput");
     const btn = document.getElementById("pwToggleBtn");
@@ -2085,12 +2497,38 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("routeModal").classList.add("open");
     document.getElementById("routeSearchInput").focus();
   });
+
   document.getElementById("openRegionBtn").addEventListener("click", () => {
+    regionModalTargetRouteId = null;
+    document.getElementById("regionModalTitle").textContent = "지역코드 목록";
     dialogCodes = parseCodes(document.getElementById("sggInput").value);
     document.getElementById("regionSearchInput").value = "";
     renderRegionSearch("");
     document.getElementById("regionModal").classList.add("open");
   });
+
+  document.getElementById("openRouteRegionBtn").addEventListener("click", () => {
+    const routeInput = document.getElementById("routeIdInput");
+    if (routeInput.value.trim()) {
+      addRouteCodesFromText(routeInput.value);
+      routeInput.value = "";
+    }
+    dialogRouteRegionDraft = cloneOverridesMap(routeRegionOverrides);
+    renderRouteRegionModal();
+    document.getElementById("routeRegionModal").classList.add("open");
+  });
+
+  document.getElementById("routeRegionResetAllBtn").addEventListener("click", () => {
+    dialogRouteRegionDraft = new Map();
+    renderRouteRegionModal();
+  });
+
+  document.getElementById("routeRegionApplyBtn").addEventListener("click", () => {
+    routeRegionOverrides = cloneOverridesMap(dialogRouteRegionDraft);
+    updateRouteRegionButtonBadge();
+    document.getElementById("routeRegionModal").classList.remove("open");
+  });
+
   document.getElementById("historyBtn").addEventListener("click", () => {
     renderHistoryModal();
     document.getElementById("historyModal").classList.add("open");
@@ -2139,8 +2577,26 @@ document.addEventListener("DOMContentLoaded", () => {
     updateRegionModalUI();
   });
   document.getElementById("regionApplyBtn").addEventListener("click", () => {
-    document.getElementById("sggInput").value = dialogCodes.join(" ");
-    document.getElementById("regionModal").classList.remove("open");
+    if (regionModalTargetRouteId) {
+      const baseSet = new Set(parseCodes(document.getElementById("sggInput").value));
+      const targetOv = ensureDraftOverride(regionModalTargetRouteId);
+      const added = [];
+      for (const c of dialogCodes) {
+        if (baseSet.has(c)) {
+          targetOv.remove = targetOv.remove.filter(x => x !== c);
+        } else if (!added.includes(c)) {
+          added.push(c);
+        }
+      }
+      targetOv.add = added;
+      regionModalTargetRouteId = null;
+      document.getElementById("regionModal").classList.remove("open");
+      renderRouteRegionModal();
+    } else {
+      document.getElementById("sggInput").value = dialogCodes.join(" ");
+      updateRouteRegionButtonBadge();
+      document.getElementById("regionModal").classList.remove("open");
+    }
   });
   document.querySelectorAll("#regionTabContainer .tab-btn").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -2152,20 +2608,29 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // View toggles, fold/unfold, download
+  // View toggles, fold/unfold, manual ops input, download
   document.getElementById("toggleDailyAvg").addEventListener("change", renderResultTable);
   document.getElementById("toggleUserType").addEventListener("change", renderResultTable);
   document.getElementById("toggleTimeZone").addEventListener("change", renderResultTable);
+  document.getElementById("togglePerVehicle").addEventListener("change", renderResultTable);
+  document.getElementById("togglePerTrip").addEventListener("change", renderResultTable);
   document.getElementById("togglePercent").addEventListener("change", renderResultTable);
   document.getElementById("downloadBtn").addEventListener("click", downloadExcel);
 
-  document.getElementById("resultTable").addEventListener("click", e => {
+  const resultTable = document.getElementById("resultTable");
+  resultTable.addEventListener("click", e => {
     const tr = e.target.closest("tr[data-toggle-route]");
     if (!tr) return;
     const rid = tr.dataset.toggleRoute;
     if (collapsedRoutes.has(rid)) collapsedRoutes.delete(rid);
     else collapsedRoutes.add(rid);
-    renderResultTable();
+    applyCollapsedRowStates(resultTable);
+  });
+
+  resultTable.addEventListener("input", e => {
+    const inp = e.target.closest(".ops-cell-input");
+    if (!inp) return;
+    handleOpsCellInput(inp);
   });
 
   // Run query
@@ -2182,10 +2647,17 @@ document.addEventListener("DOMContentLoaded", () => {
     const serviceKey = document.getElementById("apiKeyInput").value;
     const mode = getSelectedMode();
     const routesToQuery = selectedRoutes.slice(0, MAX_ROUTES).map(r => ({ ...r }));
-    const sggList = parseCodes(document.getElementById("sggInput").value);
+    const baseSggList = parseCodes(document.getElementById("sggInput").value);
+    const overridesSnapshot = cloneOverridesMap(routeRegionOverrides);
     const compareYoY = document.getElementById("compareYoY").checked;
 
-    if ((isUsingOwnKey() && !serviceKey.trim()) || !routesToQuery.length || !sggList.length) return;
+    if ((isUsingOwnKey() && !serviceKey.trim()) || !routesToQuery.length) return;
+
+    const totalSggPerDay = routesToQuery.reduce(
+      (sum, r) => sum + getEffectiveSggListForRoute(r.id, baseSggList, overridesSnapshot).length,
+      0
+    );
+    if (totalSggPerDay === 0) return;
 
     let year = 0;
     let month = null;
@@ -2217,7 +2689,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const runBtn = document.getElementById("runBtn");
     runBtn.disabled = true;
 
-    const totalSteps = routesToQuery.length * sggList.length * daysCount * (compareYoY ? 2 : 1);
+    const totalSteps = totalSggPerDay * daysCount * (compareYoY ? 2 : 1);
     let completedSteps = 0;
     const onStep = () => {
       completedSteps++;
@@ -2227,7 +2699,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     try {
       const curRes = await fetchPeriodForRoutes({
-        mode, serviceKey, routes: routesToQuery, sggList,
+        mode, serviceKey, routes: routesToQuery, baseSggList, overridesMap: overridesSnapshot,
         year, month, divisorDays, startStr, endStr, includeNoData, extraHolidays,
         onStep,
       });
@@ -2240,7 +2712,8 @@ document.addEventListener("DOMContentLoaded", () => {
           ...prevArgs,
           serviceKey,
           routes: routesToQuery,
-          sggList,
+          baseSggList,
+          overridesMap: overridesSnapshot,
           includeNoData,
           extraHolidays,
           onStep,
@@ -2255,8 +2728,6 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById("progressText").textContent = "100%";
 
       const totalItems = [...curRes.routeDataMap.values()].reduce((acc, v) => acc + v.rawItems.length, 0);
-      const firstNo = routesToQuery[0].no || routesToQuery[0].id;
-      const filePrefix = routesToQuery.length > 1 ? `${firstNo}_외${routesToQuery.length - 1}` : firstNo;
 
       collapsedRoutes = new Set();
       lastResult = {
@@ -2265,7 +2736,7 @@ document.addEventListener("DOMContentLoaded", () => {
         curRouteMap: curRes.routeDataMap,
         prevRouteMap,
         compareYoY,
-        filename: `${filePrefix}_${curRes.periodTag}.xlsx`,
+        filename: buildResultFilename(routesToQuery, curRes.periodTag),
       };
       renderResultTable();
 
@@ -2273,7 +2744,8 @@ document.addEventListener("DOMContentLoaded", () => {
         saveHistoryEntry({
           mode,
           routes: routesToQuery,
-          sggList,
+          sggList: baseSggList,
+          routeRegionOverrides: serializeOverridesMap(overridesSnapshot),
           compareYoY,
           year,
           month,

@@ -288,25 +288,36 @@
     table.result-table tr.metric-row td { background: #fffbeb; font-weight: 500; }
     table.result-table tr.hidden-row { display: none; }
     table.result-table td.ops-input-cell {
-      padding: 3px 6px;
-      overflow: visible;
+      padding: 3px 5px;
+      overflow: hidden;
     }
-    .ops-cell-input {
-      width: 72px;
-      padding: 3px 6px;
+    input.ops-cell-input {
+      width: 100%;
+      min-width: 0;
+      padding: 2px 5px;
       border: 1px solid #d1d5db;
       border-radius: 4px;
       background: #fff;
       font-size: 12px;
+      line-height: 1.4;
       font-family: inherit;
       text-align: right;
       font-variant-numeric: tabular-nums;
       color: var(--text);
+      -moz-appearance: textfield;
     }
-    .ops-cell-input:focus {
+    input.ops-cell-input::-webkit-outer-spin-button,
+    input.ops-cell-input::-webkit-inner-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
+    }
+    input.ops-cell-input:focus {
       outline: none;
       border-color: var(--primary);
       box-shadow: 0 0 0 2px rgba(192, 57, 43, 0.15);
+    }
+    table.result-table.measuring-widths input.ops-cell-input {
+      width: 36px;
     }
     .fold-icon {
       display: inline-block;

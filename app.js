@@ -1431,18 +1431,19 @@ function formatNumericDisplay(val, isDiff, isMetric, usePercent) {
   if (isDiff) {
     if (usePercent) {
       const pct = num * 100;
-      const rounded = Math.round(pct * 10) / 10;
+      const rounded = (Math.round(pct * 10) / 10) || 0;
       const sign = rounded > 0 ? "+" : "";
       const cls = rounded > 0 ? "diff-pos" : (rounded < 0 ? "diff-neg" : "diff-muted");
       return { text: `${sign}${rounded.toFixed(1)}%`, cls };
     }
-    const rounded = Math.round(num);
+    const rounded = Math.round(num) || 0;
     const sign = rounded > 0 ? "+" : "";
     const cls = rounded > 0 ? "diff-pos" : (rounded < 0 ? "diff-neg" : "diff-muted");
     return { text: `${sign}${rounded.toLocaleString("ko-KR")}`, cls };
   }
 
-  return { text: Math.round(num).toLocaleString("ko-KR"), cls: "" };
+  const roundedVal = Math.round(num) || 0;
+  return { text: roundedVal.toLocaleString("ko-KR"), cls: "" };
 }
 
 function formatCellHtml(val, isDiff, isMetric, usePercent, extraAttrs = "") {
@@ -1451,8 +1452,25 @@ function formatCellHtml(val, isDiff, isMetric, usePercent, extraAttrs = "") {
   return `<td class="${fullCls}"${extraAttrs}>${escapeHtml(text)}</td>`;
 }
 
-// 전체 펼침 기준으로 각 칼럼 너비 측정 후 고정 (접기/펼치기 시 너비 변동 방지 + 승차/하차 열 너비 통일)
-function lockExpandedColumnWidths(table, columns, basePairs) {
+function formatHeaderHtml(col) {
+  if (col === "정류장 코드") return "정류장<br>코드";
+  if (col === "정류장 순번") return "정류장<br>순번";
+  if (col === "이용자 유형") return "이용자<br>유형";
+  if (col.endsWith(" 증감(%)")) {
+    return `${escapeHtml(col.slice(0, -7))}<br>증감(%)`;
+  }
+  if (col.endsWith(" 증감")) {
+    return `${escapeHtml(col.slice(0, -3))}<br>증감`;
+  }
+  const m = col.match(/^(전체|평일|토|공|\d{2}시) (승차|하차)$/);
+  if (m) {
+    return `${escapeHtml(m[1])}<br>${escapeHtml(m[2])}`;
+  }
+  return escapeHtml(col);
+}
+
+// 전체 펼침 기준으로 각 칼럼 너비 측정 후 고정 (가로 스크롤 최소화 + 승차/하차/증감 열 너비 통일)
+function lockExpandedColumnWidths(table, columns, numericCols) {
   table.classList.add("measuring-widths");
   table.style.tableLayout = "auto";
   table.style.width = "max-content";
@@ -1471,30 +1489,37 @@ function lockExpandedColumnWidths(table, columns, basePairs) {
   });
   table.classList.remove("measuring-widths");
 
-  // 기본 승차/하차 열들의 너비를 동일하게 맞춤
-  if (Array.isArray(columns) && Array.isArray(basePairs) && basePairs.length) {
-    const baseColSet = new Set();
-    for (const [rCol, gCol] of basePairs) {
-      baseColSet.add(rCol);
-      baseColSet.add(gCol);
-    }
-    const baseIndices = [];
-    let maxBaseWidth = 0;
+  // 모든 수치 열(승차/하차/증감/시간대별)을 동일한 컴팩트 너비로 통일
+  if (Array.isArray(columns) && Array.isArray(numericCols) && numericCols.length) {
+    const numSet = new Set(numericCols);
+    const numIndices = [];
+    let maxNumWidth = 56;
     columns.forEach((col, idx) => {
-      if (baseColSet.has(col)) {
-        baseIndices.push(idx);
-        if (widths[idx] > maxBaseWidth) maxBaseWidth = widths[idx];
+      if (numSet.has(col)) {
+        numIndices.push(idx);
+        if (widths[idx] > maxNumWidth) maxNumWidth = widths[idx];
       }
     });
-    for (const idx of baseIndices) {
-      widths[idx] = maxBaseWidth;
+    for (const idx of numIndices) {
+      widths[idx] = maxNumWidth;
     }
   }
 
-  let totalWidth = 0;
+  // 정류장 명칭은 과도하게 넓어지지 않도록 기본 상한 적용하되, 화면에 여유가 있으면 채움
+  const sttnIdx = columns.indexOf("정류장 명칭");
+  if (sttnIdx >= 0 && widths[sttnIdx] > 200) {
+    widths[sttnIdx] = 200;
+  }
+
+  let totalWidth = widths.reduce((a, b) => a + b, 0);
+  const wrapWidth = table.parentElement ? table.parentElement.clientWidth - 2 : 0;
+  if (sttnIdx >= 0 && wrapWidth > totalWidth) {
+    widths[sttnIdx] += (wrapWidth - totalWidth);
+    totalWidth = wrapWidth;
+  }
+
   const colgroup = document.createElement("colgroup");
   for (const w of widths) {
-    totalWidth += w;
     const col = document.createElement("col");
     col.style.width = `${w}px`;
     colgroup.appendChild(col);
@@ -1576,7 +1601,7 @@ function renderResultTable() {
     }
   }
 
-  let html = "<thead><tr>" + columns.map(c => `<th>${escapeHtml(c)}</th>`).join("") + "</tr></thead><tbody>";
+  let html = "<thead><tr>" + columns.map(c => `<th>${formatHeaderHtml(c)}</th>`).join("") + "</tr></thead><tbody>";
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
@@ -1649,7 +1674,7 @@ function renderResultTable() {
   table.innerHTML = html;
 
   // 전체 펼친 상태로 칼럼 너비를 고정한 뒤 접힘 상태 반영
-  lockExpandedColumnWidths(table, columns, view.basePairs);
+  lockExpandedColumnWidths(table, columns, numericCols);
   applyCollapsedRowStates(table);
 }
 

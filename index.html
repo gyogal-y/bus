@@ -253,6 +253,8 @@
     .toggle-label input { width: 16px; height: 16px; accent-color: var(--primary); }
     .table-wrap {
       display: none;
+      width: fit-content;
+      max-width: 100%;
       border: 1px solid var(--border);
       border-radius: 8px;
       overflow: auto;
@@ -885,7 +887,7 @@
   <div class="modal-backdrop" id="historyModal">
     <div class="modal">
       <div class="modal-header">
-        <span>조회 기록 (24시간 캐시)</span>
+        <span>조회 기록 (최근 24시간)</span>
         <div style="display: flex; align-items: center; gap: 8px;">
           <button type="button" class="btn" id="historyClearBtn">전체 삭제</button>
           <button type="button" class="modal-close" data-close="historyModal">&times;</button>

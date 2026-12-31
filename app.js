@@ -9,7 +9,11 @@ const TURNSTILE_SITE_KEY = "0x4AAAAAAHCgzjRQkl5MGszv";
 
 const NUM_OF_ROWS = 1000;
 const MAX_DAILY_RANGE = 31;
-const MAX_ROUTES = 20;
+const MAX_ROUTES = 30;
+const NON_AUTO_GU_PREFIXES = new Set([
+  "4111", "4113", "4117", "4119", "4127", "4128", "4146", "4159",
+  "4311", "4413", "4511", "5211", "4711", "4812",
+]);
 const OWN_KEY_TRAFFIC_LIMIT = 1000;
 const BROWSER_CACHE_NAME = "bus-viewer-cache-v2";
 const BROWSER_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24시간
@@ -52,10 +56,10 @@ let routeRegionAutoNormMap = new Map();  // stripLeadingZeros(rtd_id) -> string[
 let routeRegionAutoLoaded = false;
 let selectedRoutes = []; // [{ id, no, nm }]
 let routeRegionOverrides = new Map(); // routeId -> { add: string[], remove: string[] }
-let dialogRouteRegionDraft = new Map(); // 모달 편집 임시 상태
 let regionModalTargetRouteId = null; // null이면 기본 지역코드 편집, 문자열이면 특정 노선 추가 지역코드 편집
-let dialogRoutes = [];
-let dialogCodes = [];
+let currentMode = "daily";
+let routeMergeGroups = []; // [{ id, mainId, branchIds: string[] }]
+let activeMergeGroupId = null;
 let lastResult = null;
 let collapsedRoutes = new Set();
 let manualOpsValues = new Map(); // `${routeId}|${metricType}|${goffCol}` -> number
@@ -64,6 +68,10 @@ let proxySessionToken = "";
 let proxySessionExpiresAt = 0;
 let turnstileWidgetId = null;
 let turnstileToken = "";
+let adminAuthenticated = false;
+let turboEnabled = false;
+let turboWorkers = 5;
+let lastTurboSlotTime = 0;
 
 // --- Utilities ---
 function normalizeServiceKey(key) {
@@ -264,25 +272,66 @@ function getBaseSggListForRoute(routeId, manualBaseSggList, useAuto = isAutoAssi
   return [...(manualBaseSggList || [])];
 }
 
+function isMissingDataSearchEnabled() {
+  const el = document.getElementById("missingDataSearch");
+  return !!(el && el.checked);
+}
+
+function expandMissingDataRegions(sggList) {
+  const out = [];
+  const seen = new Set();
+  const addCode = c => {
+    if (c && !seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  };
+
+  let hasIncheonOrGyeonggi = false;
+  for (const raw of (sggList || [])) {
+    const code = String(raw || "").trim();
+    if (!code) continue;
+    addCode(code);
+    if (/^\d{5}$/.test(code)) {
+      const sido2 = code.slice(0, 2);
+      if (sido2 === "28" || sido2 === "41") {
+        hasIncheonOrGyeonggi = true;
+      }
+      addCode(`${sido2}000`);
+      const prefix4 = code.slice(0, 4);
+      if (NON_AUTO_GU_PREFIXES.has(prefix4)) {
+        addCode(`${prefix4}0`);
+      }
+    }
+  }
+  if (hasIncheonOrGyeonggi) {
+    addCode("11000");
+  }
+  return out;
+}
+
 function getEffectiveSggListForRoute(
   routeId,
   manualBaseSggList,
   overridesMap = routeRegionOverrides,
-  useAuto = isAutoAssignRegion()
+  useAuto = isAutoAssignRegion(),
+  useMissingSearch = false
 ) {
   const baseList = getBaseSggListForRoute(routeId, manualBaseSggList, useAuto);
   const ov = overridesMap && overridesMap.get(routeId);
-  if (!ov) return baseList;
-  const removeSet = new Set(ov.remove || []);
-  const out = baseList.filter(c => !removeSet.has(c));
-  const outSet = new Set(out);
-  for (const c of (ov.add || [])) {
-    if (!outSet.has(c)) {
-      out.push(c);
-      outSet.add(c);
+  let out = baseList;
+  if (ov) {
+    const removeSet = new Set(ov.remove || []);
+    out = baseList.filter(c => !removeSet.has(c));
+    const outSet = new Set(out);
+    for (const c of (ov.add || [])) {
+      if (!outSet.has(c)) {
+        out.push(c);
+        outSet.add(c);
+      }
     }
   }
-  return out;
+  return useMissingSearch ? expandMissingDataRegions(out) : out;
 }
 
 function syncAutoRegionUI() {
@@ -301,25 +350,25 @@ function syncAutoRegionUI() {
     } else {
       summaryEl.style.display = "block";
       if (!selectedRoutes.length) {
-        summaryEl.textContent = "노선을 선택하면 노선별 시군구가 자동으로 배정됩니다.";
+        summaryEl.textContent = "노선을 선택하면 지역 코드가 자동 배정됩니다.";
       } else if (!routeRegionAutoLoaded) {
-        summaryEl.textContent = "노선별 시군구 데이터를 불러오는 중입니다...";
+        summaryEl.textContent = "지역 코드 데이터를 불러오는 중입니다...";
       } else {
         const missingRoutes = [];
         let totalRegions = 0;
         for (const r of selectedRoutes) {
-          const eff = getEffectiveSggListForRoute(r.id, [], routeRegionOverrides, true);
+          const eff = getEffectiveSggListForRoute(r.id, [], routeRegionOverrides, true, false);
           totalRegions += eff.length;
           if (eff.length === 0) missingRoutes.push(r.no || r.id);
         }
         summaryEl.innerHTML = "";
         const infoDiv = document.createElement("div");
-        infoDiv.textContent = `${selectedRoutes.length}개 노선 · 총 ${totalRegions}건 자동 배정됨 (노선별 조정 가능)`;
+        infoDiv.textContent = `${selectedRoutes.length}개 노선 · 총 ${totalRegions}건 자동 배정됨`;
         summaryEl.appendChild(infoDiv);
         if (missingRoutes.length) {
           const warnDiv = document.createElement("div");
           warnDiv.className = "auto-region-warn";
-          warnDiv.textContent = `자동 배정 정보 없음: ${missingRoutes.join(", ")} (노선별 조정에서 추가)`;
+          warnDiv.textContent = `자동 배정 정보 없음: ${missingRoutes.join(", ")}`;
           summaryEl.appendChild(warnDiv);
         }
       }
@@ -459,6 +508,7 @@ function saveHistoryEntry(entry) {
     useAutoRegion: !!entry.useAutoRegion,
     sggList: [...entry.sggList].sort(),
     routeRegionOverrides: entry.routeRegionOverrides || {},
+    missingDataSearch: !!entry.missingDataSearch,
     compareYoY: entry.compareYoY,
     year: entry.year,
     month: entry.month,
@@ -748,7 +798,7 @@ function renderSelectedRoutes() {
   const badge = document.getElementById("routeCountBadge");
   if (badge) badge.textContent = `(${selectedRoutes.length}/${MAX_ROUTES})`;
   box.innerHTML = "";
-  box.classList.toggle("has-items", selectedRoutes.length > 0);
+  box.style.display = selectedRoutes.length > 0 ? "flex" : "none";
   for (const r of selectedRoutes) {
     const row = document.createElement("div");
     row.className = "route-item";
@@ -795,12 +845,63 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function isTurboActive() {
+  if (!adminAuthenticated || !turboEnabled) return false;
+  if (!isUsingOwnKey()) return false;
+  const key = document.getElementById("apiKeyInput")?.value || "";
+  return key.trim().length > 0;
+}
+
+async function acquireTurboSlot(minGapMs = 150) {
+  const now = Date.now();
+  const next = Math.max(now, lastTurboSlotTime + minGapMs);
+  lastTurboSlotTime = next;
+  const wait = next - now;
+  if (wait > 0) await sleep(wait);
+}
+
+function isPerSecondLimitText(text) {
+  if (!text) return false;
+  const upper = text.toUpperCase();
+  return (
+    upper.includes("PER_SECOND_EXCEEDS_ERROR") ||
+    text.includes("초당 서비스 요청제한") ||
+    /"returnReasonCode"\s*:\s*"23"/.test(text) ||
+    text.includes("<returnReasonCode>23</returnReasonCode>")
+  );
+}
+
 function isTrafficExceededText(text) {
+  if (!text) return false;
+  if (isPerSecondLimitText(text)) return false;
   const upper = text.toUpperCase();
   return (
     upper.includes("LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS") ||
+    /"returnReasonCode"\s*:\s*"22"/.test(text) ||
+    text.includes("<returnReasonCode>22</returnReasonCode>") ||
     (upper.includes("TRAFFIC") && upper.includes("EXCEED"))
   );
+}
+
+function extractXmlTag(text, tagName) {
+  const m = text.match(new RegExp(`<${tagName}>([\s\S]*?)</${tagName}>`, "i"));
+  return m ? m[1].trim() : "";
+}
+
+function extractXmlErrorReason(text) {
+  const rrc = extractXmlTag(text, "returnReasonCode") || extractXmlTag(text, "resultCode");
+  const authMsg = extractXmlTag(text, "returnAuthMsg");
+  const errMsg = extractXmlTag(text, "errMsg") || extractXmlTag(text, "resultMsg");
+  const parts = [rrc ? `코드 ${rrc}` : "", authMsg || errMsg].filter(Boolean);
+  return parts.length ? parts.join(": ") : "XML 오류 응답";
+}
+
+function formatErrorReasonsSummary(reasonsSet) {
+  if (!reasonsSet || !reasonsSet.size) return "";
+  const arr = [...reasonsSet].filter(Boolean);
+  if (!arr.length) return "";
+  const shown = arr.slice(0, 3).join(", ");
+  return arr.length > 3 ? `${shown} 외 ${arr.length - 3}건` : shown;
 }
 
 function extractItems(body) {
@@ -813,9 +914,10 @@ function extractItems(body) {
 
 async function fetchPage({
   url, serviceKey, dateParamName, dateValue, ctpvCd, sggCd, rteId, pageNo,
-  mode, maxRetries = 3, timeoutMs = 45000,
+  mode, maxRetries = 3, timeoutMs = 45000, turbo = false,
 }) {
   const useOwn = isUsingOwnKey();
+  const effectiveRetries = turbo ? Math.max(maxRetries, 5) : maxRetries;
   const baseParams = {
     pageNo: String(pageNo),
     numOfRows: String(NUM_OF_ROWS),
@@ -834,12 +936,18 @@ async function fetchPage({
   const targetUrl = useOwn ? url : `${PROXY_BASE_URL.replace(/\/+$/, "")}/${mode}`;
   const fullUrl = `${targetUrl}?${params.toString()}`;
 
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+  let lastReason = "";
+
+  for (let attempt = 1; attempt <= effectiveRetries; attempt++) {
+    if (turbo && useOwn) {
+      await acquireTurboSlot(150);
+    }
     if (useOwn) {
       incrementOwnTraffic(serviceKey, mode);
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let isPerSecRetry = false;
     try {
       const res = await fetch(fullUrl, {
         signal: controller.signal,
@@ -863,51 +971,105 @@ async function fetchPage({
         }
         throw new TrafficExceededError();
       }
+      if (isPerSecondLimitText(text)) {
+        isPerSecRetry = true;
+        throw new Error("코드 23: 초당 서비스 요청제한 초과(PER_SECOND_EXCEEDS_ERROR)");
+      }
       if (isTrafficExceededText(text)) {
         throw new TrafficExceededError();
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = JSON.parse(text);
+
+      const trimmed = text.trim();
+      if (trimmed.startsWith("<")) {
+        const upperXml = trimmed.toUpperCase();
+        const xmlCode = extractXmlTag(trimmed, "returnReasonCode") || extractXmlTag(trimmed, "resultCode");
+        if (xmlCode === "03" || upperXml.includes("NODATA") || upperXml.includes("NO_DATA")) {
+          return { data: { Response: { body: { totalCount: 0 } } }, errorReason: "" };
+        }
+        throw new Error(extractXmlErrorReason(trimmed));
+      }
+
+      if (!res.ok) {
+        let detail = "";
+        try {
+          const errJson = JSON.parse(trimmed);
+          const e = errJson.Error || errJson.error;
+          if (e && (e.code || e.message)) {
+            detail = [e.code ? `코드 ${e.code}` : "", e.message].filter(Boolean).join(": ");
+          }
+        } catch {}
+        throw new Error(detail ? `HTTP ${res.status} (${detail})` : `HTTP ${res.status}`);
+      }
+
+      let data;
+      try {
+        data = JSON.parse(trimmed);
+      } catch {
+        throw new Error("JSON 파싱 오류");
+      }
 
       if (data && typeof data === "object") {
         const oapi = data.OpenAPI_ServiceResponse && data.OpenAPI_ServiceResponse.cmmMsgHeader;
         if (oapi && typeof oapi === "object") {
           const rrc = String(oapi.returnReasonCode ?? "");
-          const omsg = `${oapi.errMsg ?? ""} ${oapi.returnAuthMsg ?? ""}`.toUpperCase();
+          const rawMsg = [oapi.returnAuthMsg, oapi.errMsg].filter(Boolean).join(" / ").trim();
+          const omsg = rawMsg.toUpperCase();
+          if (rrc === "23" || omsg.includes("PER_SECOND_EXCEEDS")) {
+            isPerSecRetry = true;
+            throw new Error(`코드 23: ${rawMsg || "PER_SECOND_EXCEEDS_ERROR"}`);
+          }
           if (rrc === "22" || omsg.includes("LIMITED_NUMBER_OF_SERVICE_REQUESTS")) {
             throw new TrafficExceededError();
           }
+          if (rrc === "03" || omsg.includes("NODATA") || omsg.includes("NO_DATA")) {
+            return { data: { Response: { body: { totalCount: 0 } } }, errorReason: "" };
+          }
+          throw new Error([rrc ? `코드 ${rrc}` : "", rawMsg].filter(Boolean).join(": ") || "OpenAPI 서비스 오류");
         }
 
         const errInfo = data.Error || data.error;
         if (errInfo && typeof errInfo === "object") {
           const code = String(errInfo.code ?? "");
-          const msg = String(errInfo.message ?? "").toUpperCase();
+          const rawMsg = String(errInfo.message ?? "").trim();
+          const msg = rawMsg.toUpperCase();
+          if (code === "23" || msg.includes("PER_SECOND_EXCEEDS")) {
+            isPerSecRetry = true;
+            throw new Error(`코드 23: ${rawMsg || "PER_SECOND_EXCEEDS_ERROR"}`);
+          }
           if (code === "22" || msg.includes("LIMITED_NUMBER_OF_SERVICE_REQUESTS")) {
             throw new TrafficExceededError();
           }
-          if (code === "50" || msg.includes("NO_DATA") || msg.includes("NODATA")) {
-            return { Response: { body: { totalCount: 0 } } };
+          if (code === "50" || code === "03" || msg.includes("NO_DATA") || msg.includes("NODATA")) {
+            return { data: { Response: { body: { totalCount: 0 } } }, errorReason: "" };
           }
+          throw new Error([code ? `코드 ${code}` : "", rawMsg].filter(Boolean).join(": ") || "API 오류");
         }
 
         const root = data.Response || data.response;
         if (root && typeof root === "object") {
           const header = root.header && typeof root.header === "object" ? root.header : {};
           const rc = String(header.resultCode ?? "");
-          const rm = String(header.resultMsg ?? "").toUpperCase();
+          const rawRm = String(header.resultMsg ?? "").trim();
+          const rm = rawRm.toUpperCase();
+          if (rc === "23" || rm.includes("PER_SECOND_EXCEEDS")) {
+            isPerSecRetry = true;
+            throw new Error(`코드 23: ${rawRm || "PER_SECOND_EXCEEDS_ERROR"}`);
+          }
           if (rc === "22" || rm.includes("LIMITED_NUMBER_OF_SERVICE_REQUESTS")) {
             throw new TrafficExceededError();
           }
           if (root.body && typeof root.body === "object") {
-            return { Response: { body: root.body } };
+            return { data: { Response: { body: root.body } }, errorReason: "" };
           }
-          if (rc === "00" || rc === "03" || rm.includes("NODATA") || rm.includes("NO_DATA")) {
-            return { Response: { body: { totalCount: 0 } } };
+          if (rc === "00" || rc === "03" || rc === "50" || rm.includes("NODATA") || rm.includes("NO_DATA")) {
+            return { data: { Response: { body: { totalCount: 0 } } }, errorReason: "" };
+          }
+          if (rc || rawRm) {
+            throw new Error([rc ? `코드 ${rc}` : "", rawRm].filter(Boolean).join(": "));
           }
         }
       }
-      throw new Error("Unexpected response");
+      throw new Error("예상치 못한 응답 형식");
     } catch (err) {
       clearTimeout(timer);
       if (
@@ -915,25 +1077,37 @@ async function fetchPage({
         err instanceof RateLimitedError ||
         err instanceof BotCheckError
       ) throw err;
-      if (attempt < maxRetries) {
-        await sleep(2000 * attempt);
+
+      if (err && err.name === "AbortError") {
+        lastReason = "요청 시간 초과";
+      } else if (err && err.message) {
+        lastReason = err.message === "Failed to fetch" ? "네트워크 연결 오류" : err.message;
       } else {
-        return null;
+        lastReason = "알 수 없는 오류";
+      }
+
+      if (attempt < effectiveRetries) {
+        const delayMs = isPerSecRetry
+          ? (800 * attempt + Math.floor(Math.random() * 400))
+          : (2000 * attempt);
+        await sleep(delayMs);
+      } else {
+        return { data: null, errorReason: lastReason };
       }
     }
   }
-  return null;
+  return { data: null, errorReason: lastReason || "응답 실패" };
 }
 
 // 원자 단위 조회 (mode + rteId + sggCd + dateVal) — 캐시 적중 시 API 미호출, 성공 건 즉시 캐시 저장
-async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheOnly = false }) {
+async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheOnly = false, turbo = false }) {
   const cacheUrl = buildAtomicCacheUrl(mode, rteId, sggCd, dateVal);
   const cached = await readAtomicCache(cacheUrl);
   if (cached) {
-    return { items: cached.items, failed: false, fromCache: true };
+    return { items: cached.items, failed: false, fromCache: true, errorReason: "" };
   }
   if (cacheOnly) {
-    return { items: [], failed: true, fromCache: false };
+    return { items: [], failed: true, fromCache: false, errorReason: "" };
   }
 
   await ensureProxySession();
@@ -943,33 +1117,35 @@ async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheO
   const timeoutMs = mode === "daily" ? 45000 : 90000;
   const ctpvCd = String(sggCd).slice(0, 2);
 
-  const first = await fetchPage({
+  const firstRes = await fetchPage({
     url, serviceKey, dateParamName, dateValue: dateVal, ctpvCd, sggCd, rteId,
-    pageNo: 1, mode, timeoutMs,
+    pageNo: 1, mode, timeoutMs, turbo,
   });
 
-  if (!first) {
-    return { items: [], failed: true, fromCache: false };
+  if (!firstRes || !firstRes.data) {
+    return { items: [], failed: true, fromCache: false, errorReason: (firstRes && firstRes.errorReason) || "응답 실패" };
   }
 
-  const body = first.Response.body || {};
+  const body = firstRes.data.Response.body || {};
   const totalCount = Number(body.totalCount || 0);
   const numOfRows = Number(body.numOfRows || NUM_OF_ROWS);
   const collected = [];
   let unitFailed = false;
+  let lastErrorReason = "";
 
   if (totalCount > 0) {
     const allPages = [extractItems(body)];
     const totalPages = Math.ceil(totalCount / numOfRows);
     for (let p = 2; p <= totalPages; p++) {
-      const pageData = await fetchPage({
+      const pageRes = await fetchPage({
         url, serviceKey, dateParamName, dateValue: dateVal, ctpvCd, sggCd, rteId,
-        pageNo: p, mode, timeoutMs,
+        pageNo: p, mode, timeoutMs, turbo,
       });
-      if (pageData) {
-        allPages.push(extractItems(pageData.Response.body || {}));
+      if (pageRes && pageRes.data) {
+        allPages.push(extractItems(pageRes.data.Response.body || {}));
       } else {
         unitFailed = true;
+        if (pageRes && pageRes.errorReason) lastErrorReason = pageRes.errorReason;
       }
     }
     for (const items of allPages) {
@@ -985,7 +1161,27 @@ async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheO
   if (!unitFailed) {
     await writeAtomicCache(cacheUrl, collected);
   }
-  return { items: collected, failed: unitFailed, fromCache: false };
+  return { items: collected, failed: unitFailed, fromCache: false, errorReason: lastErrorReason };
+}
+
+async function runTasksWithConcurrency(tasks, concurrency) {
+  const limit = Math.max(1, Math.min(concurrency, tasks.length || 1));
+  let idx = 0;
+  let fatalErr = null;
+  const worker = async () => {
+    while (!fatalErr) {
+      const cur = idx++;
+      if (cur >= tasks.length) break;
+      try {
+        await tasks[cur]();
+      } catch (err) {
+        fatalErr = err;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  if (fatalErr) throw fatalErr;
 }
 
 function generateDates(startStr, endStr) {
@@ -1039,58 +1235,97 @@ function applyDailyDayTypes(rawItems, dates, validDateSet, includeNoData, extraH
 }
 
 async function fetchPeriodForRoutes({
-  mode, serviceKey, routes, baseSggList, overridesMap, useAutoRegion = false, year, month, divisorDays,
+  mode, serviceKey, routes, baseSggList, overridesMap, useAutoRegion = false,
+  useMissingSearch = false, turbo = false, workers = 1,
+  year, month, divisorDays,
   startStr, endStr, includeNoData, extraHolidays,
   onStep, cacheOnly = false,
 }) {
   const routeDataMap = new Map();
   let failedCount = 0;
+  const errorReasons = new Set();
+  const concurrency = (!cacheOnly && turbo) ? Math.max(2, Math.min(10, Number(workers) || 5)) : 1;
 
   if (mode === "annual" || mode === "monthly") {
     const dateVal = mode === "annual" ? String(year) : `${year}${String(month).padStart(2, "0")}`;
     const defaultDays = getDefaultDays(mode, year, month);
     const calcDays = divisorDays > 0 ? divisorDays : defaultDays;
+    const buckets = new Map();
+    const tasks = [];
 
     for (const route of routes) {
-      const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap, useAutoRegion);
       const items = [];
+      buckets.set(route.id, { route, items });
+      const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap, useAutoRegion, useMissingSearch);
       for (const sggRaw of sggList) {
         const sggCd = String(sggRaw);
-        const res = await fetchAtomicUnit({ mode, serviceKey, rteId: route.id, sggCd, dateVal, cacheOnly });
-        if (res.failed) failedCount++;
-        if (res.items.length) items.push(...res.items);
-        if (onStep) onStep();
+        tasks.push(async () => {
+          const res = await fetchAtomicUnit({ mode, serviceKey, rteId: route.id, sggCd, dateVal, cacheOnly, turbo: concurrency > 1 });
+          if (res.failed) {
+            failedCount++;
+            if (res.errorReason) errorReasons.add(res.errorReason);
+          }
+          if (res.items.length) items.push(...res.items);
+          if (onStep) onStep();
+        });
       }
+    }
+
+    if (concurrency > 1) {
+      await runTasksWithConcurrency(tasks, concurrency);
+    } else {
+      for (const t of tasks) await t();
+    }
+
+    for (const route of routes) {
+      const b = buckets.get(route.id);
       routeDataMap.set(route.id, {
         route,
-        rawItems: items,
+        rawItems: b ? b.items : [],
         meta: { dateVal, calcDays },
       });
     }
-    return { routeDataMap, failedCount, periodTag: dateVal };
+    return { routeDataMap, failedCount, errorReasons, periodTag: dateVal };
   }
 
   // daily
   const dates = generateDates(startStr, endStr);
+  const buckets = new Map();
+  const tasks = [];
+
   for (const route of routes) {
-    const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap, useAutoRegion);
     const items = [];
     const validDates = new Set();
+    buckets.set(route.id, { route, items, validDates });
+    const sggList = getEffectiveSggListForRoute(route.id, baseSggList, overridesMap, useAutoRegion, useMissingSearch);
     for (const { ymd } of dates) {
-      let hasData = false;
       for (const sggRaw of sggList) {
         const sggCd = String(sggRaw);
-        const res = await fetchAtomicUnit({ mode: "daily", serviceKey, rteId: route.id, sggCd, dateVal: ymd, cacheOnly });
-        if (res.failed) failedCount++;
-        if (res.items.length > 0) {
-          hasData = true;
-          items.push(...res.items);
-        }
-        if (onStep) onStep();
+        tasks.push(async () => {
+          const res = await fetchAtomicUnit({ mode: "daily", serviceKey, rteId: route.id, sggCd, dateVal: ymd, cacheOnly, turbo: concurrency > 1 });
+          if (res.failed) {
+            failedCount++;
+            if (res.errorReason) errorReasons.add(res.errorReason);
+          }
+          if (res.items.length > 0) {
+            validDates.add(ymd);
+            items.push(...res.items);
+          }
+          if (onStep) onStep();
+        });
       }
-      if (hasData) validDates.add(ymd);
     }
-    const computed = applyDailyDayTypes(items, dates, validDates, includeNoData, extraHolidays);
+  }
+
+  if (concurrency > 1) {
+    await runTasksWithConcurrency(tasks, concurrency);
+  } else {
+    for (const t of tasks) await t();
+  }
+
+  for (const route of routes) {
+    const b = buckets.get(route.id);
+    const computed = applyDailyDayTypes(b.items, dates, b.validDates, includeNoData, extraHolidays);
     routeDataMap.set(route.id, {
       route,
       rawItems: computed.rawItems,
@@ -1101,6 +1336,7 @@ async function fetchPeriodForRoutes({
   return {
     routeDataMap,
     failedCount,
+    errorReasons,
     periodTag: `${startStr.replace(/-/g, "")}_${endStr.replace(/-/g, "")}`,
   };
 }
@@ -1333,6 +1569,215 @@ function buildManualMetricRow({
   return row;
 }
 
+function addRawCounts(dst, src, useTimeZone) {
+  dst.ride += src.ride || 0;
+  dst.goff += src.goff || 0;
+  for (const dt of ["weekday", "sat", "holiday"]) {
+    if (dst[dt] && src[dt]) {
+      dst[dt].ride += src[dt].ride || 0;
+      dst[dt].goff += src[dt].goff || 0;
+    }
+  }
+  if (useTimeZone && dst.tzRide && src.tzRide) {
+    for (const [k, v] of Object.entries(src.tzRide)) {
+      dst.tzRide[k] = (dst.tzRide[k] || 0) + v;
+    }
+    for (const [k, v] of Object.entries(src.tzGoff || {})) {
+      dst.tzGoff[k] = (dst.tzGoff[k] || 0) + v;
+    }
+  }
+}
+
+function makeEmptyRawBucket(includeTz) {
+  const b = {
+    ride: 0, goff: 0,
+    weekday: { ride: 0, goff: 0 },
+    sat: { ride: 0, goff: 0 },
+    holiday: { ride: 0, goff: 0 },
+  };
+  if (includeTz) {
+    b.tzRide = {};
+    b.tzGoff = {};
+  }
+  return b;
+}
+
+function getEffectiveDisplayEntities(routes) {
+  const branchToMain = new Map();
+  const mainToBranches = new Map();
+  const validIds = new Set(routes.map(r => r.id));
+
+  for (const grp of routeMergeGroups) {
+    if (!grp || !validIds.has(grp.mainId)) continue;
+    const branches = (grp.branchIds || []).filter(id => validIds.has(id) && id !== grp.mainId && !branchToMain.has(id));
+    if (!branches.length) continue;
+    mainToBranches.set(grp.mainId, branches);
+    for (const bid of branches) branchToMain.set(bid, grp.mainId);
+  }
+
+  const entities = [];
+  for (const r of routes) {
+    if (branchToMain.has(r.id)) continue;
+    const branches = mainToBranches.get(r.id) || [];
+    const baseNo = r.no || r.id;
+    const displayNo = branches.length > 0 ? `${baseNo}(외${branches.length})` : baseNo;
+    entities.push({
+      id: r.id,
+      no: displayNo,
+      mainRoute: r,
+      branchIds: branches,
+    });
+  }
+  return entities;
+}
+
+function aggregateMergedEntity(entity, routeMap, mode, useDailyAvg, useUserType, useTimeZone) {
+  const mainEntry = routeMap ? routeMap.get(entity.mainRoute.id) : null;
+  const branchEntries = entity.branchIds
+    .map(bid => routeMap ? routeMap.get(bid) : null)
+    .filter(e => e && e.rawItems && e.rawItems.length);
+
+  const hasMain = !!(mainEntry && mainEntry.rawItems && mainEntry.rawItems.length);
+  if (!hasMain && !branchEntries.length) return null;
+
+  const baseMeta = (mainEntry && mainEntry.meta) || branchEntries[0].meta;
+  const mainAgg = aggregateRouteItems(
+    hasMain ? mainEntry.rawItems : [],
+    mode,
+    baseMeta,
+    useDailyAvg,
+    useUserType,
+    useTimeZone
+  );
+
+  if (!branchEntries.length) return mainAgg;
+
+  // 본선 정류장 매핑 (stMatchKey -> 본선에서 가장 앞 순번의 group 객체; 중복 합산 방지)
+  const mainFirstGroupByKey = new Map();
+  const mainSttnIdSet = new Set();
+  for (const g of mainAgg.sortedGroups) {
+    mainSttnIdSet.add(g.sttnId);
+    const stMatchKey = useUserType ? `${g.sttnId}|${g.utCd}|${g.utNm}` : g.sttnId;
+    if (!mainFirstGroupByKey.has(stMatchKey)) {
+      mainFirstGroupByKey.set(stMatchKey, g);
+    }
+  }
+
+  // 지선 전용 정류장 버킷 (stMatchKey -> group 객체, 본선 순번 종료 후 최하단 배치)
+  const branchOnlyMap = new Map();
+  const branchOnlyOrder = [];
+  const branchNmMap = new Map();
+
+  for (const bEntry of branchEntries) {
+    const bAgg = aggregateRouteItems(bEntry.rawItems, mode, baseMeta, useDailyAvg, useUserType, useTimeZone);
+
+    // 총합 및 이용자 유형별 총합 합산
+    addRawCounts(mainAgg.totalRaw, bAgg.totalRaw, useTimeZone);
+    if (useUserType) {
+      for (const utNm of bAgg.utOrder) {
+        const bUt = bAgg.utTotalsRaw.get(utNm);
+        if (!bUt) continue;
+        if (!mainAgg.utTotalsRaw.has(utNm)) {
+          mainAgg.utTotalsRaw.set(utNm, makeEmptyRawBucket(true));
+          mainAgg.utOrder.push(utNm);
+        }
+        addRawCounts(mainAgg.utTotalsRaw.get(utNm), bUt, useTimeZone);
+      }
+    }
+
+    // 지선 내부에서 stMatchKey별 합산 (지선 내 순번 중복 시에도 sttn_id 기준 1회 합산)
+    const branchKeyMap = new Map();
+    const branchKeyOrder = [];
+    for (const bg of bAgg.sortedGroups) {
+      const stMatchKey = useUserType ? `${bg.sttnId}|${bg.utCd}|${bg.utNm}` : bg.sttnId;
+      const nm = bAgg.nmMap.get(`${bg.seq}|${bg.sttnId}`) || "";
+      if (nm && !branchNmMap.has(bg.sttnId)) branchNmMap.set(bg.sttnId, nm);
+
+      if (!branchKeyMap.has(stMatchKey)) {
+        branchKeyMap.set(stMatchKey, {
+          sttnId: bg.sttnId,
+          utCd: bg.utCd,
+          utNm: bg.utNm,
+          seq: bg.seq,
+          ...makeEmptyRawBucket(useTimeZone),
+        });
+        branchKeyOrder.push(stMatchKey);
+      }
+      addRawCounts(branchKeyMap.get(stMatchKey), bg, useTimeZone);
+    }
+
+    for (const stMatchKey of branchKeyOrder) {
+      const bgSum = branchKeyMap.get(stMatchKey);
+
+      // bySttnMap 합산 (YoY 정류장 ID 기준 비교용)
+      if (!mainAgg.bySttnMap.has(stMatchKey)) {
+        mainAgg.bySttnMap.set(stMatchKey, makeEmptyRawBucket(false));
+      }
+      addRawCounts(mainAgg.bySttnMap.get(stMatchKey), bgSum, false);
+
+      if (mainFirstGroupByKey.has(stMatchKey)) {
+        // 본선 정류장에 합산 (가장 앞 순번에 1회만)
+        addRawCounts(mainFirstGroupByKey.get(stMatchKey), bgSum, useTimeZone);
+      } else if (useUserType && mainSttnIdSet.has(bgSum.sttnId)) {
+        // 본선에 정류장은 있으나 해당 이용자 유형 행이 없었던 경우 본선 첫 순번 위치에 추가
+        const mainRef = mainAgg.sortedGroups.find(mg => mg.sttnId === bgSum.sttnId);
+        const newGrp = {
+          seq: mainRef ? mainRef.seq : bgSum.seq,
+          sttnId: bgSum.sttnId,
+          utCd: bgSum.utCd,
+          utNm: bgSum.utNm,
+          ...makeEmptyRawBucket(useTimeZone),
+        };
+        addRawCounts(newGrp, bgSum, useTimeZone);
+        mainAgg.sortedGroups.push(newGrp);
+        mainFirstGroupByKey.set(stMatchKey, newGrp);
+        const nmKey = `${newGrp.seq}|${newGrp.sttnId}`;
+        if (!mainAgg.nmMap.has(nmKey) && branchNmMap.has(bgSum.sttnId)) {
+          mainAgg.nmMap.set(nmKey, branchNmMap.get(bgSum.sttnId));
+        }
+      } else {
+        // 본선에 없는 지선 전용 정류장
+        if (!branchOnlyMap.has(stMatchKey)) {
+          const bo = {
+            seq: "지선",
+            sttnId: bgSum.sttnId,
+            utCd: bgSum.utCd,
+            utNm: bgSum.utNm,
+            _isBranchOnly: true,
+            ...makeEmptyRawBucket(useTimeZone),
+          };
+          branchOnlyMap.set(stMatchKey, bo);
+          branchOnlyOrder.push(stMatchKey);
+        }
+        addRawCounts(branchOnlyMap.get(stMatchKey), bgSum, useTimeZone);
+      }
+    }
+  }
+
+  // 본선 정류장 정렬 유지 후, 지선 전용 정류장을 최하단에 추가
+  mainAgg.sortedGroups.sort((a, b) => {
+    if (a.seq !== b.seq) return a.seq - b.seq;
+    if (a.sttnId !== b.sttnId) return a.sttnId.localeCompare(b.sttnId);
+    if (useUserType) {
+      if (a.utCd !== b.utCd) return a.utCd.localeCompare(b.utCd);
+      return a.utNm.localeCompare(b.utNm);
+    }
+    return 0;
+  });
+
+  for (const stMatchKey of branchOnlyOrder) {
+    const bo = branchOnlyMap.get(stMatchKey);
+    const nmKey = `${bo.seq}|${bo.sttnId}`;
+    if (!mainAgg.nmMap.has(nmKey) && branchNmMap.has(bo.sttnId)) {
+      mainAgg.nmMap.set(nmKey, branchNmMap.get(bo.sttnId));
+    }
+    mainAgg.sortedGroups.push(bo);
+  }
+
+  mainAgg.hasData = true;
+  return mainAgg;
+}
+
 function buildMultiRouteViewData(
   result, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip
 ) {
@@ -1378,18 +1823,19 @@ function buildMultiRouteViewData(
 
   const columns = [...idCols, ...numericCols];
   const rows = [];
+  const entities = getEffectiveDisplayEntities(routes);
+  const displayedRouteIds = [];
 
-  for (const route of routes) {
-    const curEntry = curRouteMap.get(route.id);
-    if (!curEntry || !curEntry.rawItems.length) continue;
+  for (const entity of entities) {
+    const curAgg = aggregateMergedEntity(entity, curRouteMap, mode, useDailyAvg, useUserType, useTimeZone);
+    if (!curAgg || !curAgg.hasData) continue;
 
-    const curAgg = aggregateRouteItems(curEntry.rawItems, mode, curEntry.meta, useDailyAvg, useUserType, useTimeZone);
-    const prevEntry = compareYoY && prevRouteMap ? prevRouteMap.get(route.id) : null;
-    const prevAgg = (prevEntry && prevEntry.rawItems.length)
-      ? aggregateRouteItems(prevEntry.rawItems, mode, prevEntry.meta, useDailyAvg, useUserType, false)
+    const prevAgg = (compareYoY && prevRouteMap)
+      ? aggregateMergedEntity(entity, prevRouteMap, mode, useDailyAvg, useUserType, false)
       : null;
 
-    const routeDisplayNo = route.no || route.id;
+    const routeDisplayNo = entity.no;
+    displayedRouteIds.push(entity.id);
 
     // 1. 노선 총합 행
     const curTotalVals = curAgg.calcValues(curAgg.totalRaw);
@@ -1399,7 +1845,7 @@ function buildMultiRouteViewData(
       "정류장 순번": null,
       "정류장 명칭": "총합",
       _rowType: "routeTotal",
-      _routeId: route.id,
+      _routeId: entity.id,
       _routeNo: routeDisplayNo,
       _isMetric: false,
     };
@@ -1417,7 +1863,7 @@ function buildMultiRouteViewData(
     // 2. 대당 승차량 행 (체크 시, 하차 칼럼에 운행대수 직접 입력)
     if (showPerVehicle) {
       rows.push(buildManualMetricRow({
-        routeId: route.id,
+        routeId: entity.id,
         metricType: "veh",
         label: "대당 승차량",
         basePairs,
@@ -1434,7 +1880,7 @@ function buildMultiRouteViewData(
     // 3. 회당 승차량 행 (체크 시, 하차 칼럼에 운행횟수 직접 입력)
     if (showPerTrip) {
       rows.push(buildManualMetricRow({
-        routeId: route.id,
+        routeId: entity.id,
         metricType: "trip",
         label: "회당 승차량",
         basePairs,
@@ -1463,7 +1909,7 @@ function buildMultiRouteViewData(
           "정류장 명칭": "총합",
           "이용자 유형": utNm,
           _rowType: "utTotal",
-          _routeId: route.id,
+          _routeId: entity.id,
           _isMetric: false,
         };
         for (const col of numericCols) {
@@ -1478,11 +1924,17 @@ function buildMultiRouteViewData(
       }
     }
 
-    // 5. 개별 정류장 행
+    // 5. 개별 정류장 행 (순번 변동으로 동일 sttn_id가 여러 행일 경우 ID별 통합 합산 후 가장 앞 순번에만 증감 표기)
+    const seenSttnDiffKeys = new Set();
     for (const g of curAgg.sortedGroups) {
       const curVals = curAgg.calcValues(g);
       const stMatchKey = useUserType ? `${g.sttnId}|${g.utCd}|${g.utNm}` : g.sttnId;
-      const prevStRaw = prevAgg ? prevAgg.bySttnMap.get(stMatchKey) : null;
+      const isFirstForSttn = !seenSttnDiffKeys.has(stMatchKey);
+      if (isFirstForSttn) seenSttnDiffKeys.add(stMatchKey);
+
+      const curMergedStRaw = isFirstForSttn ? curAgg.bySttnMap.get(stMatchKey) : null;
+      const curMergedStVals = curMergedStRaw ? curAgg.calcValues(curMergedStRaw) : null;
+      const prevStRaw = (isFirstForSttn && prevAgg) ? prevAgg.bySttnMap.get(stMatchKey) : null;
       const prevVals = prevStRaw ? prevAgg.calcValues(prevStRaw) : null;
 
       const r = {
@@ -1490,15 +1942,20 @@ function buildMultiRouteViewData(
         "정류장 순번": g.seq,
         "정류장 명칭": curAgg.nmMap.get(`${g.seq}|${g.sttnId}`) || "",
         _rowType: "station",
-        _routeId: route.id,
+        _routeId: entity.id,
         _isMetric: false,
+        _isBranchOnly: !!g._isBranchOnly,
       };
       if (useUserType) r["이용자 유형"] = g.utNm;
 
       for (const col of numericCols) {
         if (diffCols.has(col)) {
-          const base = diffBaseMap.get(col);
-          r[col] = prevVals ? computeYoYValue(curVals[base], prevVals[base], usePercent) : null;
+          if (!isFirstForSttn || !curMergedStVals || !prevVals) {
+            r[col] = null;
+          } else {
+            const base = diffBaseMap.get(col);
+            r[col] = computeYoYValue(curMergedStVals[base], prevVals[base], usePercent);
+          }
         } else {
           r[col] = curVals[col] ?? 0;
         }
@@ -1507,7 +1964,10 @@ function buildMultiRouteViewData(
     }
   }
 
-  return { columns, basePairs, numericCols, diffCols, diffBaseMap, rideToDiffMap, goffToRideMap, rows };
+  return {
+    columns, basePairs, numericCols, diffCols, diffBaseMap,
+    rideToDiffMap, goffToRideMap, rows, entities, displayedRouteIds,
+  };
 }
 
 function getStationMergeKey(row) {
@@ -1633,10 +2093,21 @@ function applyCollapsedRowStates(table) {
   });
 }
 
+function updateMergeButtonUI() {
+  const btn = document.getElementById("mergeRoutesBtn");
+  if (!btn) return;
+  const routeCount = lastResult && Array.isArray(lastResult.routes) ? lastResult.routes.length : 0;
+  btn.disabled = routeCount < 2;
+  const activeCount = routeMergeGroups.filter(g => g.branchIds && g.branchIds.length > 0).length;
+  btn.textContent = activeCount > 0 ? `노선 합치기 (${activeCount})` : "노선 합치기";
+  btn.classList.toggle("btn-has-override", activeCount > 0);
+}
+
 function renderResultTable() {
   const togglesEl = document.getElementById("toolbarToggles");
   const downloadBtn = document.getElementById("downloadBtn");
   const includeRawWrap = document.getElementById("includeRawWrap");
+  const tableControlRow = document.getElementById("tableControlRow");
   const percentWrap = document.getElementById("percentToggleWrap");
   const tableWrap = document.getElementById("tableWrap");
 
@@ -1644,8 +2115,10 @@ function renderResultTable() {
     togglesEl.style.display = "none";
     downloadBtn.style.display = "none";
     includeRawWrap.style.display = "none";
+    if (tableControlRow) tableControlRow.style.display = "none";
     percentWrap.style.display = "none";
     tableWrap.style.display = "none";
+    updateMergeButtonUI();
     return;
   }
 
@@ -1661,15 +2134,20 @@ function renderResultTable() {
   const view = buildMultiRouteViewData(
     lastResult, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip
   );
-  const { columns, numericCols, diffCols, diffBaseMap, goffToRideMap, rows } = view;
+  const { columns, numericCols, diffCols, diffBaseMap, goffToRideMap, rows, entities } = view;
   lastResult.currentView = { ...view, useUserType, usePercent };
+  if (lastResult.periodTag && entities && entities.length) {
+    lastResult.filename = buildResultFilename(entities, lastResult.periodTag);
+  }
 
   const table = document.getElementById("resultTable");
   if (!rows.length) {
     togglesEl.style.display = "none";
     downloadBtn.style.display = "none";
     includeRawWrap.style.display = "none";
+    if (tableControlRow) tableControlRow.style.display = "none";
     tableWrap.style.display = "none";
+    updateMergeButtonUI();
     return;
   }
 
@@ -1705,6 +2183,8 @@ function renderResultTable() {
       trClasses.push("total-row");
     } else if (r._rowType === "metric") {
       trClasses.push("metric-row");
+    } else if (r._isBranchOnly) {
+      trClasses.push("branch-only-row");
     }
 
     const attrs = [`data-route-id="${escapeHtml(r._routeId)}"`, `data-row-index="${i}"`];
@@ -1764,8 +2244,10 @@ function renderResultTable() {
   togglesEl.style.display = "flex";
   downloadBtn.style.display = "inline-block";
   includeRawWrap.style.display = "inline-flex";
+  if (tableControlRow) tableControlRow.style.display = "flex";
   tableWrap.style.display = "block";
   table.innerHTML = html;
+  updateMergeButtonUI();
 
   // 전체 펼친 상태로 칼럼 너비를 고정한 뒤 접힘 상태 반영
   lockExpandedColumnWidths(table, columns, numericCols);
@@ -1963,14 +2445,14 @@ async function downloadExcel() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-// --- Route Search Modal (최대 20개, 좌측 라디오 토글: 재클릭 시 비활성화) ---
+// --- Route Search Modal (최대 30개, 클릭 즉시 반영) ---
 function updateRouteModalUI() {
   const preview = document.getElementById("routePreview");
   const countEl = document.getElementById("routeModalCount");
-  if (countEl) countEl.textContent = `(${dialogRoutes.length}/${MAX_ROUTES})`;
-  preview.textContent = dialogRoutes.map(r => r.no ? `${r.no}(${r.id})` : r.id).join(" ");
+  if (countEl) countEl.textContent = `(${selectedRoutes.length}/${MAX_ROUTES})`;
+  preview.textContent = selectedRoutes.map(r => r.no ? `${r.no}(${r.id})` : r.id).join(" ");
 
-  const selectedSet = new Set(dialogRoutes.map(r => r.id));
+  const selectedSet = new Set(selectedRoutes.map(r => r.id));
   document.querySelectorAll("#routeResultBody tr").forEach(tr => {
     const isSel = selectedSet.has(tr.dataset.id);
     tr.classList.toggle("selected-row", isSel);
@@ -1983,19 +2465,20 @@ function updateRouteModalUI() {
 }
 
 function toggleDialogRoute(id, no, nm) {
-  const idx = dialogRoutes.findIndex(r => r.id === id);
+  const idx = selectedRoutes.findIndex(r => r.id === id);
   if (idx >= 0) {
-    dialogRoutes.splice(idx, 1);
+    selectedRoutes.splice(idx, 1);
   } else {
-    if (dialogRoutes.length >= MAX_ROUTES) return;
-    dialogRoutes.push({ id, no, nm });
+    if (selectedRoutes.length >= MAX_ROUTES) return;
+    selectedRoutes.push({ id, no, nm });
   }
+  renderSelectedRoutes();
   updateRouteModalUI();
 }
 
 function renderRouteSearch(keyword) {
   const tbody = document.getElementById("routeResultBody");
-  const tokens = keyword.trim().split(/\s+/).filter(Boolean).map(t => t.toLowerCase());
+  const tokens = [...new Set(keyword.trim().split(/\s+/).filter(Boolean).map(t => t.toLowerCase()))];
   if (!tokens.length) {
     tbody.innerHTML = "";
     return;
@@ -2018,20 +2501,20 @@ function renderRouteSearch(keyword) {
       if (no.startsWith(t)) noStarts++;
       if (no.includes(t)) noIncludes++;
     }
-    if (mc > 0) scored.push({ r, no, exactFull, eb, mc, noStarts, noIncludes });
+    if (mc > 0) scored.push({ r, no, exactFull, mc, eb, noStarts, noIncludes });
   }
 
   scored.sort((a, b) =>
     b.exactFull - a.exactFull ||
-    b.eb - a.eb ||
     b.mc - a.mc ||
+    b.eb - a.eb ||
     b.noStarts - a.noStarts ||
     b.noIncludes - a.noIncludes ||
     a.no.length - b.no.length ||
     a.no.localeCompare(b.no)
   );
   const top = scored.slice(0, 200);
-  const selectedSet = new Set(dialogRoutes.map(r => r.id));
+  const selectedSet = new Set(selectedRoutes.map(r => r.id));
 
   tbody.innerHTML = top.map(({ r }) => {
     const id = r["노선아이디"] || "";
@@ -2050,14 +2533,21 @@ function renderRouteSearch(keyword) {
   }).join("");
 }
 
-// --- Route-Specific Region Adjustment Modal ---
-function ensureDraftOverride(routeId) {
-  let ov = dialogRouteRegionDraft.get(routeId);
+// --- Route-Specific Region Adjustment Modal (즉시 반영) ---
+function ensureRouteOverride(routeId) {
+  let ov = routeRegionOverrides.get(routeId);
   if (!ov) {
     ov = { add: [], remove: [] };
-    dialogRouteRegionDraft.set(routeId, ov);
+    routeRegionOverrides.set(routeId, ov);
   }
   return ov;
+}
+
+function cleanupEmptyOverride(routeId) {
+  const ov = routeRegionOverrides.get(routeId);
+  if (ov && (!ov.add || !ov.add.length) && (!ov.remove || !ov.remove.length)) {
+    routeRegionOverrides.delete(routeId);
+  }
 }
 
 function renderRouteRegionModal() {
@@ -2078,7 +2568,7 @@ function renderRouteRegionModal() {
   for (const r of selectedRoutes) {
     const baseCodes = getBaseSggListForRoute(r.id, manualBaseCodes, useAuto);
     const baseSet = new Set(baseCodes);
-    const ov = dialogRouteRegionDraft.get(r.id) || { add: [], remove: [] };
+    const ov = routeRegionOverrides.get(r.id) || { add: [], remove: [] };
     const removeSet = new Set(ov.remove || []);
     const extraAdds = (ov.add || []).filter(c => !baseSet.has(c));
     const effCount = baseCodes.filter(c => !removeSet.has(c)).length + extraAdds.length;
@@ -2104,20 +2594,20 @@ function renderRouteRegionModal() {
     resetBtn.className = "btn btn-sm";
     resetBtn.textContent = "기본값 복원";
     resetBtn.addEventListener("click", () => {
-      dialogRouteRegionDraft.delete(r.id);
+      routeRegionOverrides.delete(r.id);
+      syncAutoRegionUI();
       renderRouteRegionModal();
     });
 
     head.append(titleWrap, resetBtn);
     card.appendChild(head);
 
-    // 기본 지역코드 포함/제외 토글
     const baseSec = document.createElement("div");
     const baseLabel = document.createElement("div");
     baseLabel.className = "rr-section-label";
     baseLabel.textContent = baseCodes.length
-      ? (useAuto ? "자동 배정 지역코드 (클릭하여 제외/복원)" : "기본 지역코드 (클릭하여 제외/복원)")
-      : (useAuto ? "자동 배정된 지역코드가 없습니다. 아래에서 추가해 주세요." : "기본 지역코드가 비어 있습니다.");
+      ? (useAuto ? "자동 배정 지역코드" : "기본 지역코드")
+      : (useAuto ? "자동 배정된 지역코드가 없습니다." : "기본 지역코드가 비어 있습니다.");
     baseSec.appendChild(baseLabel);
 
     if (baseCodes.length) {
@@ -2129,12 +2619,13 @@ function renderRouteRegionModal() {
         chip.type = "button";
         chip.className = `rr-chip ${isRemoved ? "base-excluded" : "base-included"}`;
         chip.textContent = formatRegionLabel(code);
-        chip.title = isRemoved ? "클릭하여 다시 포함" : "클릭하여 이 노선에서 제외";
         chip.addEventListener("click", () => {
-          const targetOv = ensureDraftOverride(r.id);
+          const targetOv = ensureRouteOverride(r.id);
           const idx = targetOv.remove.indexOf(code);
           if (idx >= 0) targetOv.remove.splice(idx, 1);
           else targetOv.remove.push(code);
+          cleanupEmptyOverride(r.id);
+          syncAutoRegionUI();
           renderRouteRegionModal();
         });
         chipRow.appendChild(chip);
@@ -2143,11 +2634,10 @@ function renderRouteRegionModal() {
     }
     card.appendChild(baseSec);
 
-    // 노선별 추가 지역코드
     const addSec = document.createElement("div");
     const addLabel = document.createElement("div");
     addLabel.className = "rr-section-label";
-    addLabel.textContent = "이 노선에 추가된 지역코드";
+    addLabel.textContent = "추가 지역코드";
     addSec.appendChild(addLabel);
 
     if (extraAdds.length) {
@@ -2159,10 +2649,11 @@ function renderRouteRegionModal() {
         chip.type = "button";
         chip.className = "rr-chip extra-added";
         chip.textContent = `+ ${formatRegionLabel(code)} ×`;
-        chip.title = "클릭하여 추가 지역코드 삭제";
         chip.addEventListener("click", () => {
-          const targetOv = ensureDraftOverride(r.id);
+          const targetOv = ensureRouteOverride(r.id);
           targetOv.add = targetOv.add.filter(c => c !== code);
+          cleanupEmptyOverride(r.id);
+          syncAutoRegionUI();
           renderRouteRegionModal();
         });
         addRow.appendChild(chip);
@@ -2182,7 +2673,7 @@ function renderRouteRegionModal() {
     const doAddFromInput = () => {
       const codes = parseCodes(addInput.value);
       if (!codes.length) return;
-      const targetOv = ensureDraftOverride(r.id);
+      const targetOv = ensureRouteOverride(r.id);
       for (const c of codes) {
         if (baseSet.has(c)) {
           targetOv.remove = targetOv.remove.filter(x => x !== c);
@@ -2190,7 +2681,9 @@ function renderRouteRegionModal() {
           targetOv.add.push(c);
         }
       }
+      cleanupEmptyOverride(r.id);
       addInput.value = "";
+      syncAutoRegionUI();
       renderRouteRegionModal();
     };
 
@@ -2213,8 +2706,6 @@ function renderRouteRegionModal() {
     pickBtn.textContent = "목록에서 선택";
     pickBtn.addEventListener("click", () => {
       regionModalTargetRouteId = r.id;
-      const curOv = dialogRouteRegionDraft.get(r.id);
-      dialogCodes = curOv ? [...(curOv.add || []).filter(c => !baseSet.has(c))] : [];
       document.getElementById("regionModalTitle").textContent = `지역코드 추가 (${r.no || r.id})`;
       document.getElementById("regionSearchInput").value = "";
       renderRegionSearch("");
@@ -2229,21 +2720,220 @@ function renderRouteRegionModal() {
   }
 }
 
-// --- Region Picker Modal (띄어쓰기/쉼표 OR 검색 지원) ---
+// --- Region Picker Modal (즉시 반영, 띄어쓰기/쉼표 OR 검색 지원) ---
+function getActiveRegionModalCodes() {
+  if (regionModalTargetRouteId) {
+    const manualBase = parseCodes(document.getElementById("sggInput").value);
+    const baseSet = new Set(getBaseSggListForRoute(regionModalTargetRouteId, manualBase, isAutoAssignRegion()));
+    const ov = routeRegionOverrides.get(regionModalTargetRouteId);
+    return ov ? (ov.add || []).filter(c => !baseSet.has(c)) : [];
+  }
+  return parseCodes(document.getElementById("sggInput").value);
+}
+
+function setActiveRegionModalCodes(codes) {
+  const unique = [...new Set(codes)];
+  if (regionModalTargetRouteId) {
+    const manualBase = parseCodes(document.getElementById("sggInput").value);
+    const baseSet = new Set(getBaseSggListForRoute(regionModalTargetRouteId, manualBase, isAutoAssignRegion()));
+    const targetOv = ensureRouteOverride(regionModalTargetRouteId);
+    const added = [];
+    for (const c of unique) {
+      if (baseSet.has(c)) {
+        targetOv.remove = targetOv.remove.filter(x => x !== c);
+      } else if (!added.includes(c)) {
+        added.push(c);
+      }
+    }
+    targetOv.add = added;
+    cleanupEmptyOverride(regionModalTargetRouteId);
+    syncAutoRegionUI();
+    renderRouteRegionModal();
+  } else {
+    document.getElementById("sggInput").value = unique.join(" ");
+    updateRouteRegionButtonBadge();
+  }
+  updateRegionModalUI();
+}
+
 function updateRegionModalUI() {
+  const codes = getActiveRegionModalCodes();
   const preview = document.getElementById("regionPreview");
-  preview.textContent = dialogCodes.join(" ");
-  const selectedSet = new Set(dialogCodes);
+  preview.textContent = codes.join(" ");
+  const selectedSet = new Set(codes);
   document.querySelectorAll("#regionModal .region-btn").forEach(btn => {
     btn.classList.toggle("selected", selectedSet.has(btn.dataset.code));
   });
 }
 
 function toggleDialogCode(code) {
-  const idx = dialogCodes.indexOf(code);
-  if (idx >= 0) dialogCodes.splice(idx, 1);
-  else dialogCodes.push(code);
-  updateRegionModalUI();
+  const codes = getActiveRegionModalCodes();
+  const idx = codes.indexOf(code);
+  if (idx >= 0) codes.splice(idx, 1);
+  else codes.push(code);
+  setActiveRegionModalCodes(codes);
+}
+
+// --- Merge Routes Modal (다중 그룹 본선/지선, 즉시 반영) ---
+function createEmptyMergeGroup() {
+  const grp = {
+    id: `grp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    mainId: null,
+    branchIds: [],
+  };
+  routeMergeGroups.push(grp);
+  activeMergeGroupId = grp.id;
+  return grp;
+}
+
+function getActiveMergeGroup() {
+  if (!routeMergeGroups.length) return null;
+  let grp = routeMergeGroups.find(g => g.id === activeMergeGroupId);
+  if (!grp) {
+    grp = routeMergeGroups[routeMergeGroups.length - 1];
+    activeMergeGroupId = grp.id;
+  }
+  return grp;
+}
+
+function renderMergeRoutesModal() {
+  const bar = document.getElementById("mergeGroupsBar");
+  const listEl = document.getElementById("mergeRouteList");
+  bar.innerHTML = "";
+  listEl.innerHTML = "";
+
+  if (!lastResult || !lastResult.routes || lastResult.routes.length < 2) {
+    const empty = document.createElement("div");
+    empty.className = "history-empty";
+    empty.textContent = "2개 이상 노선을 조회한 후 사용할 수 있습니다.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  const routeMapById = new Map(lastResult.routes.map(r => [r.id, r]));
+  const activeGrp = getActiveMergeGroup();
+
+  // 그룹 탭 바
+  routeMergeGroups.forEach((grp, idx) => {
+    const tab = document.createElement("div");
+    tab.className = "merge-group-tab" + (activeGrp && grp.id === activeGrp.id ? " active" : "");
+
+    const mainRoute = grp.mainId ? routeMapById.get(grp.mainId) : null;
+    const labelSpan = document.createElement("span");
+    if (mainRoute) {
+      const mainNo = mainRoute.no || mainRoute.id;
+      labelSpan.textContent = grp.branchIds.length > 0
+        ? `그룹 ${idx + 1}: ${mainNo}(외${grp.branchIds.length})`
+        : `그룹 ${idx + 1}: ${mainNo}`;
+    } else {
+      labelSpan.textContent = `그룹 ${idx + 1} (선택 대기)`;
+    }
+    tab.addEventListener("click", () => {
+      activeMergeGroupId = grp.id;
+      renderMergeRoutesModal();
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "merge-group-del";
+    delBtn.textContent = "×";
+    delBtn.addEventListener("click", e => {
+      e.stopPropagation();
+      routeMergeGroups = routeMergeGroups.filter(g => g.id !== grp.id);
+      if (activeMergeGroupId === grp.id) {
+        activeMergeGroupId = routeMergeGroups.length ? routeMergeGroups[routeMergeGroups.length - 1].id : null;
+      }
+      renderResultTable();
+      renderMergeRoutesModal();
+    });
+
+    tab.append(labelSpan, delBtn);
+    bar.appendChild(tab);
+  });
+
+  if (!routeMergeGroups.length) {
+    const hint = document.createElement("span");
+    hint.className = "muted-hint";
+    hint.textContent = "노선을 선택하면 첫 노선이 본선, 이후 노선이 지선으로 합산됩니다.";
+    bar.appendChild(hint);
+  }
+
+  // 다른 그룹 소속 매핑
+  const otherGroupByRoute = new Map();
+  routeMergeGroups.forEach((grp, idx) => {
+    if (activeGrp && grp.id === activeGrp.id) return;
+    if (grp.mainId) otherGroupByRoute.set(grp.mainId, `그룹 ${idx + 1}`);
+    for (const bid of grp.branchIds) otherGroupByRoute.set(bid, `그룹 ${idx + 1}`);
+  });
+
+  for (const r of lastResult.routes) {
+    const rowBtn = document.createElement("button");
+    rowBtn.type = "button";
+    const isMain = !!(activeGrp && activeGrp.mainId === r.id);
+    const isBranch = !!(activeGrp && activeGrp.branchIds.includes(r.id));
+    const otherGrpLabel = otherGroupByRoute.get(r.id) || "";
+
+    rowBtn.className = "merge-route-row" +
+      (isMain ? " is-main" : "") +
+      (isBranch ? " is-branch" : "") +
+      (otherGrpLabel ? " is-other-group" : "");
+
+    const dotWrap = document.createElement("span");
+    dotWrap.className = "merge-dot-wrap";
+    const dot = document.createElement("span");
+    dot.className = isMain ? "merge-dot-main" : (isBranch ? "merge-dot-branch" : "merge-dot-empty");
+    dotWrap.appendChild(dot);
+
+    const info = document.createElement("span");
+    info.className = "merge-route-info";
+    const label = [r.no, r.nm].filter(Boolean).join(" ");
+    info.textContent = label ? `${label} (${r.id})` : r.id;
+
+    rowBtn.append(dotWrap, info);
+
+    if (isMain) {
+      const tag = document.createElement("span");
+      tag.className = "merge-role-tag main";
+      tag.textContent = "본선";
+      rowBtn.appendChild(tag);
+    } else if (isBranch) {
+      const tag = document.createElement("span");
+      tag.className = "merge-role-tag branch";
+      tag.textContent = "지선";
+      rowBtn.appendChild(tag);
+    } else if (otherGrpLabel) {
+      const tag = document.createElement("span");
+      tag.className = "merge-role-tag other";
+      tag.textContent = otherGrpLabel;
+      rowBtn.appendChild(tag);
+    }
+
+    rowBtn.addEventListener("click", () => {
+      if (otherGrpLabel) return;
+      let grp = getActiveMergeGroup();
+      if (!grp) grp = createEmptyMergeGroup();
+
+      if (grp.mainId === r.id) {
+        if (grp.branchIds.length > 0) {
+          grp.mainId = grp.branchIds.shift();
+        } else {
+          routeMergeGroups = routeMergeGroups.filter(g => g.id !== grp.id);
+          activeMergeGroupId = routeMergeGroups.length ? routeMergeGroups[routeMergeGroups.length - 1].id : null;
+        }
+      } else if (grp.branchIds.includes(r.id)) {
+        grp.branchIds = grp.branchIds.filter(id => id !== r.id);
+      } else if (!grp.mainId) {
+        grp.mainId = r.id;
+      } else {
+        grp.branchIds.push(r.id);
+      }
+
+      renderResultTable();
+      renderMergeRoutesModal();
+    });
+
+    listEl.appendChild(rowBtn);
+  }
 }
 
 function buildRegionAccordions(container, regionDict) {
@@ -2287,7 +2977,7 @@ function renderRegionSearch(query) {
 
   const grid = document.createElement("div");
   grid.className = "region-grid search-grid";
-  const selectedSet = new Set(dialogCodes);
+  const selectedSet = new Set(getActiveRegionModalCodes());
   let count = 0;
 
   for (const [groupLabel, dict] of [["현행", CURRENT_REGIONS], ["과거", PAST_REGIONS]]) {
@@ -2363,8 +3053,9 @@ function renderHistoryModal() {
 
     const sub = document.createElement("div");
     sub.className = "history-sub";
-    const regionText = item.useAutoRegion ? "시군구 자동배정" : `지역 ${item.sggList.length}건`;
-    sub.textContent = `기간: ${periodLabel} · ${regionText}${ovTag} · 저장 ${formatHistoryTime(item.ts)}`;
+    const regionText = item.useAutoRegion ? "지역 코드 자동 배정" : `지역 ${item.sggList.length}건`;
+    const missTag = item.missingDataSearch ? " · 누락탐색" : "";
+    sub.textContent = `기간: ${periodLabel} · ${regionText}${ovTag}${missTag} · 저장 ${formatHistoryTime(item.ts)}`;
 
     main.append(title, sub);
     main.addEventListener("click", () => restoreFromHistory(item));
@@ -2390,31 +3081,40 @@ async function restoreFromHistory(entry) {
   document.getElementById("historyModal").classList.remove("open");
   showError("");
 
-  const modeRadio = document.querySelector(`input[name="mode"][value="${entry.mode}"]`);
-  if (modeRadio) modeRadio.checked = true;
+  currentMode = entry.mode || "daily";
   updateModeVisibility();
 
   selectedRoutes = entry.routes.map(r => makeRouteEntry(r.id, r.no, r.nm));
   routeRegionOverrides = deserializeOverridesObj(entry.routeRegionOverrides);
   const autoEl = document.getElementById("autoAssignRegion");
   if (autoEl) autoEl.checked = !!entry.useAutoRegion;
+  const missEl = document.getElementById("missingDataSearch");
+  if (missEl) missEl.checked = !!entry.missingDataSearch;
   document.getElementById("sggInput").value = (entry.sggList || []).join(" ");
   renderSelectedRoutes();
   document.getElementById("compareYoY").checked = !!entry.compareYoY;
 
+  const divEl = document.getElementById("divisorDays");
   if (entry.mode === "annual") {
     document.getElementById("annualYear").value = String(entry.year);
-    document.getElementById("annualDays").value = String(entry.divisorDays || getDefaultDays("annual", entry.year));
+    if (divEl) {
+      divEl.max = "366";
+      divEl.value = String(entry.divisorDays || getDefaultDays("annual", entry.year));
+    }
   } else if (entry.mode === "monthly") {
     document.getElementById("monthlyYear").value = String(entry.year);
     document.getElementById("monthlyMonth").value = String(entry.month);
-    document.getElementById("monthlyDays").value = String(entry.divisorDays || getDefaultDays("monthly", entry.year, entry.month));
+    if (divEl) {
+      divEl.max = "31";
+      divEl.value = String(entry.divisorDays || getDefaultDays("monthly", entry.year, entry.month));
+    }
   } else {
     document.getElementById("startDate").value = entry.startStr;
     document.getElementById("endDate").value = entry.endStr;
     document.getElementById("includeNoData").checked = !!entry.includeNoData;
     document.getElementById("extraHolidays").value = (entry.extraHolidays || []).join(" ");
   }
+  updateAdvBadge();
 
   const curRes = await fetchPeriodForRoutes({
     mode: entry.mode,
@@ -2423,6 +3123,7 @@ async function restoreFromHistory(entry) {
     baseSggList: entry.sggList,
     overridesMap: routeRegionOverrides,
     useAutoRegion: !!entry.useAutoRegion,
+    useMissingSearch: !!entry.missingDataSearch,
     year: entry.year,
     month: entry.month,
     divisorDays: entry.divisorDays,
@@ -2444,6 +3145,7 @@ async function restoreFromHistory(entry) {
       baseSggList: entry.sggList,
       overridesMap: routeRegionOverrides,
       useAutoRegion: !!entry.useAutoRegion,
+      useMissingSearch: !!entry.missingDataSearch,
       includeNoData: entry.includeNoData,
       extraHolidays: entry.extraHolidays || [],
       cacheOnly: true,
@@ -2459,12 +3161,15 @@ async function restoreFromHistory(entry) {
   }
 
   collapsedRoutes = new Set();
+  routeMergeGroups = [];
+  activeMergeGroupId = null;
   lastResult = {
     mode: entry.mode,
     routes: selectedRoutes.map(r => ({ ...r })),
     curRouteMap: curRes.routeDataMap,
     prevRouteMap,
     compareYoY: !!entry.compareYoY,
+    periodTag: curRes.periodTag,
     filename: buildResultFilename(selectedRoutes, curRes.periodTag),
   };
   renderResultTable();
@@ -2493,14 +3198,55 @@ function buildPrevPeriodArgs(params) {
 
 // --- Initialization & Events ---
 function getSelectedMode() {
-  return document.querySelector('input[name="mode"]:checked').value;
+  return currentMode;
+}
+
+function updateAdvBadge() {
+  const badge = document.getElementById("advBadge");
+  if (!badge) return;
+  let count = 0;
+  if (currentMode === "daily") {
+    if (document.getElementById("includeNoData")?.checked) count++;
+    if ((document.getElementById("extraHolidays")?.value || "").trim()) count++;
+  }
+  if (document.getElementById("missingDataSearch")?.checked) count++;
+  badge.textContent = `${count}개 활성`;
+  badge.classList.toggle("visible", count > 0);
+}
+
+function syncDivisorDaysDefault() {
+  const divEl = document.getElementById("divisorDays");
+  if (!divEl) return;
+  if (currentMode === "annual") {
+    const y = Number(document.getElementById("annualYear").value) || 2025;
+    divEl.max = "366";
+    divEl.value = String(getDefaultDays("annual", y));
+  } else if (currentMode === "monthly") {
+    const y = Number(document.getElementById("monthlyYear").value) || 2026;
+    const m = Number(document.getElementById("monthlyMonth").value) || 1;
+    divEl.max = "31";
+    divEl.value = String(getDefaultDays("monthly", y, m));
+  }
 }
 
 function updateModeVisibility() {
   const mode = getSelectedMode();
+  document.querySelectorAll(".seg-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.mode === mode);
+  });
   document.getElementById("annualOptions").style.display = mode === "annual" ? "flex" : "none";
-  document.getElementById("monthlyOptions").style.display = mode === "monthly" ? "flex" : "none";
-  document.getElementById("dailyOptions").style.display = mode === "daily" ? "flex" : "none";
+  document.getElementById("monthlyOptions").style.display = mode === "monthly" ? "grid" : "none";
+  document.getElementById("dailyOptions").style.display = mode === "daily" ? "grid" : "none";
+
+  const advDaily = document.getElementById("advDailyGroup");
+  const advDays = document.getElementById("advDaysGroup");
+  if (advDaily) advDaily.style.display = mode === "daily" ? "flex" : "none";
+  if (advDays) advDays.style.display = mode === "daily" ? "none" : "flex";
+
+  if (mode === "annual" || mode === "monthly") {
+    syncDivisorDaysDefault();
+  }
+  updateAdvBadge();
 }
 
 function showError(msg) {
@@ -2561,68 +3307,94 @@ document.addEventListener("DOMContentLoaded", () => {
     (latestM === 12 && latestD === 31) ? latestY : latestY - 1
   );
 
-  const monthSel = document.getElementById("monthlyMonth");
-  for (let m = 1; m <= 12; m++) {
-    const opt = document.createElement("option");
-    opt.value = String(m);
-    opt.textContent = String(m);
-    if (m === defaultMonthlyMonth) opt.selected = true;
-    monthSel.appendChild(opt);
-  }
   const monthlyYearEl = document.getElementById("monthlyYear");
   if (defaultMonthlyYear > Number(monthlyYearEl.max || 2030)) {
     monthlyYearEl.max = String(defaultMonthlyYear);
   }
   monthlyYearEl.value = String(defaultMonthlyYear);
-  document.getElementById("monthlyDays").value = String(
-    getDefaultDays("monthly", defaultMonthlyYear, defaultMonthlyMonth)
-  );
+
+  const monthlyMonthEl = document.getElementById("monthlyMonth");
+  monthlyMonthEl.value = String(defaultMonthlyMonth);
 
   const annualYearEl = document.getElementById("annualYear");
   if (defaultAnnualYear > Number(annualYearEl.max || 2030)) {
     annualYearEl.max = String(defaultAnnualYear);
   }
   annualYearEl.value = String(defaultAnnualYear);
-  document.getElementById("annualDays").value = String(
-    getDefaultDays("annual", defaultAnnualYear)
-  );
 
   buildRegionAccordions(document.getElementById("regionTabCurr"), CURRENT_REGIONS);
   buildRegionAccordions(document.getElementById("regionTabPast"), PAST_REGIONS);
 
-  document.getElementById("annualYear").addEventListener("change", e => {
-    const y = Number(e.target.value) || 2025;
-    document.getElementById("annualDays").value = getDefaultDays("annual", y);
-  });
-  const syncMonthlyDays = () => {
-    const y = Number(document.getElementById("monthlyYear").value) || 2026;
-    const m = Number(document.getElementById("monthlyMonth").value) || 10;
-    document.getElementById("monthlyDays").value = getDefaultDays("monthly", y, m);
+  const handleMonthlyMonthSpin = () => {
+    let m = Number(monthlyMonthEl.value);
+    let y = Number(monthlyYearEl.value) || defaultMonthlyYear;
+    const minY = Number(monthlyYearEl.min || 2024);
+    const maxY = Number(monthlyYearEl.max || 2030);
+    if (!Number.isFinite(m)) return;
+    if (m <= 0) {
+      if (y > minY) {
+        y -= 1;
+        m = 12;
+      } else {
+        m = 1;
+      }
+      monthlyYearEl.value = String(y);
+      monthlyMonthEl.value = String(m);
+    } else if (m >= 13) {
+      if (y < maxY) {
+        y += 1;
+        m = 1;
+      } else {
+        m = 12;
+      }
+      monthlyYearEl.value = String(y);
+      monthlyMonthEl.value = String(m);
+    }
+    if (currentMode === "monthly") syncDivisorDaysDefault();
   };
-  document.getElementById("monthlyYear").addEventListener("change", syncMonthlyDays);
-  document.getElementById("monthlyMonth").addEventListener("change", syncMonthlyDays);
 
-  const recalcDays = modeTarget => e => {
+  annualYearEl.addEventListener("change", () => {
+    if (currentMode === "annual") syncDivisorDaysDefault();
+  });
+  monthlyYearEl.addEventListener("change", () => {
+    if (currentMode === "monthly") syncDivisorDaysDefault();
+  });
+  monthlyMonthEl.addEventListener("input", handleMonthlyMonthSpin);
+  monthlyMonthEl.addEventListener("change", handleMonthlyMonthSpin);
+
+  const recalcDivisorDays = e => {
     const val = Number(e.target.value);
-    if (lastResult && lastResult.mode === modeTarget && Number.isFinite(val) && val > 0) {
+    if (
+      lastResult &&
+      (lastResult.mode === "annual" || lastResult.mode === "monthly") &&
+      lastResult.mode === currentMode &&
+      Number.isFinite(val) &&
+      val > 0
+    ) {
       for (const entry of lastResult.curRouteMap.values()) {
         entry.meta.calcDays = val;
       }
       renderResultTable();
     }
   };
-  document.getElementById("annualDays").addEventListener("input", recalcDays("annual"));
-  document.getElementById("annualDays").addEventListener("change", recalcDays("annual"));
-  document.getElementById("monthlyDays").addEventListener("input", recalcDays("monthly"));
-  document.getElementById("monthlyDays").addEventListener("change", recalcDays("monthly"));
+  const divisorDaysEl = document.getElementById("divisorDays");
+  divisorDaysEl.addEventListener("input", recalcDivisorDays);
+  divisorDaysEl.addEventListener("change", recalcDivisorDays);
+
+  document.getElementById("includeNoData").addEventListener("change", updateAdvBadge);
+  document.getElementById("extraHolidays").addEventListener("input", updateAdvBadge);
+  document.getElementById("missingDataSearch").addEventListener("change", updateAdvBadge);
 
   document.getElementById("sggInput").addEventListener("input", updateRouteRegionButtonBadge);
   document.getElementById("sggInput").addEventListener("change", updateRouteRegionButtonBadge);
   document.getElementById("autoAssignRegion").addEventListener("change", syncAutoRegionUI);
   syncAutoRegionUI();
 
-  document.querySelectorAll('input[name="mode"]').forEach(el => {
-    el.addEventListener("change", updateModeVisibility);
+  document.querySelectorAll(".seg-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      currentMode = btn.dataset.mode;
+      updateModeVisibility();
+    });
   });
   updateModeVisibility();
 
@@ -2651,14 +3423,17 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("ownKeyWrap").style.display = own ? "flex" : "none";
     renderTraffic();
     mountTurnstileIfNeeded();
+    syncAdminTurboUI();
   };
   document.getElementById("useOwnKey").addEventListener("change", syncOwnKeyUI);
-  document.getElementById("apiKeyInput").addEventListener("input", renderTraffic);
+  document.getElementById("apiKeyInput").addEventListener("input", () => {
+    renderTraffic();
+    syncAdminTurboUI();
+  });
   syncOwnKeyUI();
 
-  // Modals open/close
+  // Modals open/close (즉시 반영)
   document.getElementById("openRouteBtn").addEventListener("click", () => {
-    dialogRoutes = selectedRoutes.map(r => ({ ...r }));
     updateRouteModalUI();
     document.getElementById("routeModal").classList.add("open");
     document.getElementById("routeSearchInput").focus();
@@ -2667,7 +3442,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("openRegionBtn").addEventListener("click", () => {
     regionModalTargetRouteId = null;
     document.getElementById("regionModalTitle").textContent = "지역코드 목록";
-    dialogCodes = parseCodes(document.getElementById("sggInput").value);
     document.getElementById("regionSearchInput").value = "";
     renderRegionSearch("");
     document.getElementById("regionModal").classList.add("open");
@@ -2679,20 +3453,14 @@ document.addEventListener("DOMContentLoaded", () => {
       addRouteCodesFromText(routeInput.value);
       routeInput.value = "";
     }
-    dialogRouteRegionDraft = cloneOverridesMap(routeRegionOverrides);
     renderRouteRegionModal();
     document.getElementById("routeRegionModal").classList.add("open");
   });
 
   document.getElementById("routeRegionResetAllBtn").addEventListener("click", () => {
-    dialogRouteRegionDraft = new Map();
-    renderRouteRegionModal();
-  });
-
-  document.getElementById("routeRegionApplyBtn").addEventListener("click", () => {
-    routeRegionOverrides = cloneOverridesMap(dialogRouteRegionDraft);
+    routeRegionOverrides = new Map();
     syncAutoRegionUI();
-    document.getElementById("routeRegionModal").classList.remove("open");
+    renderRouteRegionModal();
   });
 
   document.getElementById("historyBtn").addEventListener("click", () => {
@@ -2704,14 +3472,50 @@ document.addEventListener("DOMContentLoaded", () => {
     renderHistoryModal();
   });
 
+  // Merge routes modal & expand/collapse all
+  document.getElementById("mergeRoutesBtn").addEventListener("click", () => {
+    if (!lastResult || !lastResult.routes || lastResult.routes.length < 2) return;
+    renderMergeRoutesModal();
+    document.getElementById("mergeRoutesModal").classList.add("open");
+  });
+  document.getElementById("mergeNewGroupBtn").addEventListener("click", () => {
+    const cur = getActiveMergeGroup();
+    if (!cur || cur.mainId) {
+      createEmptyMergeGroup();
+    }
+    renderMergeRoutesModal();
+  });
+  document.getElementById("mergeResetBtn").addEventListener("click", () => {
+    routeMergeGroups = [];
+    activeMergeGroupId = null;
+    renderResultTable();
+    renderMergeRoutesModal();
+  });
+
+  document.getElementById("expandAllBtn").addEventListener("click", () => {
+    collapsedRoutes.clear();
+    applyCollapsedRowStates(document.getElementById("resultTable"));
+  });
+  document.getElementById("collapseAllBtn").addEventListener("click", () => {
+    if (!lastResult || !lastResult.currentView) return;
+    const ids = lastResult.currentView.displayedRouteIds || [];
+    collapsedRoutes = new Set(ids);
+    applyCollapsedRowStates(document.getElementById("resultTable"));
+  });
+
   document.querySelectorAll(".modal-close").forEach(btn => {
     btn.addEventListener("click", () => {
-      document.getElementById(btn.dataset.close).classList.remove("open");
+      const id = btn.dataset.close;
+      if (id === "regionModal") regionModalTargetRouteId = null;
+      document.getElementById(id).classList.remove("open");
     });
   });
   document.querySelectorAll(".modal-backdrop").forEach(bg => {
     bg.addEventListener("click", e => {
-      if (e.target === bg) bg.classList.remove("open");
+      if (e.target === bg) {
+        if (bg.id === "regionModal") regionModalTargetRouteId = null;
+        bg.classList.remove("open");
+      }
     });
   });
 
@@ -2725,13 +3529,9 @@ document.addEventListener("DOMContentLoaded", () => {
     toggleDialogRoute(tr.dataset.id, tr.dataset.no || "", tr.dataset.nm || "");
   });
   document.getElementById("routeClearBtn").addEventListener("click", () => {
-    dialogRoutes = [];
-    updateRouteModalUI();
-  });
-  document.getElementById("routeApplyBtn").addEventListener("click", () => {
-    selectedRoutes = dialogRoutes.map(r => ({ ...r }));
+    selectedRoutes = [];
     renderSelectedRoutes();
-    document.getElementById("routeModal").classList.remove("open");
+    updateRouteModalUI();
   });
 
   // Region modal actions
@@ -2739,31 +3539,7 @@ document.addEventListener("DOMContentLoaded", () => {
     renderRegionSearch(e.target.value);
   });
   document.getElementById("regionClearBtn").addEventListener("click", () => {
-    dialogCodes = [];
-    updateRegionModalUI();
-  });
-  document.getElementById("regionApplyBtn").addEventListener("click", () => {
-    if (regionModalTargetRouteId) {
-      const manualBase = parseCodes(document.getElementById("sggInput").value);
-      const baseSet = new Set(getBaseSggListForRoute(regionModalTargetRouteId, manualBase, isAutoAssignRegion()));
-      const targetOv = ensureDraftOverride(regionModalTargetRouteId);
-      const added = [];
-      for (const c of dialogCodes) {
-        if (baseSet.has(c)) {
-          targetOv.remove = targetOv.remove.filter(x => x !== c);
-        } else if (!added.includes(c)) {
-          added.push(c);
-        }
-      }
-      targetOv.add = added;
-      regionModalTargetRouteId = null;
-      document.getElementById("regionModal").classList.remove("open");
-      renderRouteRegionModal();
-    } else {
-      document.getElementById("sggInput").value = dialogCodes.join(" ");
-      updateRouteRegionButtonBadge();
-      document.getElementById("regionModal").classList.remove("open");
-    }
+    setActiveRegionModalCodes([]);
   });
   document.querySelectorAll("#regionTabContainer .tab-btn").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -2815,6 +3591,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const mode = getSelectedMode();
     const routesToQuery = selectedRoutes.slice(0, MAX_ROUTES).map(r => ({ ...r }));
     const useAutoRegion = isAutoAssignRegion();
+    const useMissingSearch = isMissingDataSearchEnabled();
+    const useTurbo = isTurboActive();
+    const workerCount = useTurbo ? turboWorkers : 1;
     const baseSggList = parseCodes(document.getElementById("sggInput").value);
     const overridesSnapshot = cloneOverridesMap(routeRegionOverrides);
     const compareYoY = document.getElementById("compareYoY").checked;
@@ -2822,7 +3601,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if ((isUsingOwnKey() && !serviceKey.trim()) || !routesToQuery.length) return;
 
     const totalSggPerDay = routesToQuery.reduce(
-      (sum, r) => sum + getEffectiveSggListForRoute(r.id, baseSggList, overridesSnapshot, useAutoRegion).length,
+      (sum, r) => sum + getEffectiveSggListForRoute(r.id, baseSggList, overridesSnapshot, useAutoRegion, useMissingSearch).length,
       0
     );
     if (totalSggPerDay === 0) {
@@ -2843,11 +3622,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (mode === "annual") {
       year = Number(document.getElementById("annualYear").value);
-      divisorDays = Number(document.getElementById("annualDays").value);
+      divisorDays = Number(document.getElementById("divisorDays").value);
     } else if (mode === "monthly") {
       year = Number(document.getElementById("monthlyYear").value);
       month = Number(document.getElementById("monthlyMonth").value);
-      divisorDays = Number(document.getElementById("monthlyDays").value);
+      divisorDays = Number(document.getElementById("divisorDays").value);
     } else {
       startStr = document.getElementById("startDate").value;
       endStr = document.getElementById("endDate").value;
@@ -2874,13 +3653,14 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const curRes = await fetchPeriodForRoutes({
         mode, serviceKey, routes: routesToQuery, baseSggList, overridesMap: overridesSnapshot,
-        useAutoRegion,
+        useAutoRegion, useMissingSearch, turbo: useTurbo, workers: workerCount,
         year, month, divisorDays, startStr, endStr, includeNoData, extraHolidays,
         onStep,
       });
 
       let prevRouteMap = null;
       let prevFailedCount = 0;
+      const allErrorReasons = new Set(curRes.errorReasons || []);
       if (compareYoY) {
         const prevArgs = buildPrevPeriodArgs({ mode, year, month, startStr, endStr });
         const prevRes = await fetchPeriodForRoutes({
@@ -2890,12 +3670,16 @@ document.addEventListener("DOMContentLoaded", () => {
           baseSggList,
           overridesMap: overridesSnapshot,
           useAutoRegion,
+          useMissingSearch,
+          turbo: useTurbo,
+          workers: workerCount,
           includeNoData,
           extraHolidays,
           onStep,
         });
         prevRouteMap = prevRes.routeDataMap;
         prevFailedCount = prevRes.failedCount;
+        for (const r of (prevRes.errorReasons || [])) allErrorReasons.add(r);
       }
 
       pruneAtomicCacheIfNeeded();
@@ -2906,12 +3690,15 @@ document.addEventListener("DOMContentLoaded", () => {
       const totalItems = [...curRes.routeDataMap.values()].reduce((acc, v) => acc + v.rawItems.length, 0);
 
       collapsedRoutes = new Set();
+      routeMergeGroups = [];
+      activeMergeGroupId = null;
       lastResult = {
         mode,
         routes: routesToQuery,
         curRouteMap: curRes.routeDataMap,
         prevRouteMap,
         compareYoY,
+        periodTag: curRes.periodTag,
         filename: buildResultFilename(routesToQuery, curRes.periodTag),
       };
       renderResultTable();
@@ -2921,6 +3708,7 @@ document.addEventListener("DOMContentLoaded", () => {
           mode,
           routes: routesToQuery,
           useAutoRegion,
+          missingDataSearch: useMissingSearch,
           sggList: baseSggList,
           routeRegionOverrides: serializeOverridesMap(overridesSnapshot),
           compareYoY,
@@ -2935,14 +3723,16 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       const failed = curRes.failedCount + prevFailedCount;
+      const reasonSummary = formatErrorReasonsSummary(allErrorReasons);
+      const reasonSuffix = reasonSummary ? ` (사유: ${reasonSummary})` : "";
       if (totalItems === 0) {
         if (failed > 0) {
-          showError("공공데이터포털 서버 오류로 데이터를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
+          showError(`응답 오류로 데이터를 불러오지 못했습니다.${reasonSuffix}`);
         } else {
           showError("조회된 데이터가 없습니다.");
         }
       } else if (failed > 0) {
-        showError(`일부 요청(${failed}건)이 서버 오류로 누락되었습니다. 정상 조회된 데이터는 캐시에 저장되어 다시 조회 시 누락분만 재요청합니다.`);
+        showError(`일부 요청(${failed}건)이 응답 오류로 누락되었습니다.${reasonSuffix} 정상 조회된 데이터는 캐시에 저장되어 다시 조회 시 누락분만 재요청합니다.`);
       }
     } catch (err) {
       if (err instanceof TrafficExceededError) {
@@ -2994,25 +3784,68 @@ async function fetchAdminStats(password) {
   return { ok: res.ok, status: res.status, data };
 }
 
+function getStoredAdminPw() {
+  try {
+    return sessionStorage.getItem(ADMIN_PW_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setStoredAdminPw(pw) {
+  try {
+    sessionStorage.setItem(ADMIN_PW_STORAGE_KEY, pw);
+    localStorage.removeItem(ADMIN_PW_STORAGE_KEY);
+  } catch {}
+}
+
+function clearStoredAdminPw() {
+  try {
+    sessionStorage.removeItem(ADMIN_PW_STORAGE_KEY);
+    localStorage.removeItem(ADMIN_PW_STORAGE_KEY);
+  } catch {}
+}
+
 function getOrCreateAdminBox() {
   let box = document.getElementById("adminStatsBox");
   if (!box) {
     box = document.createElement("div");
     box.id = "adminStatsBox";
     box.className = "traffic-box";
-    const sidebar = document.querySelector(".sidebar");
-    if (sidebar) sidebar.appendChild(box);
+    const scrollArea = document.getElementById("sidebarScroll") || document.querySelector(".sidebar");
+    if (scrollArea) scrollArea.appendChild(box);
   }
   box.style.display = "block";
   return box;
 }
 
 function removeAdminBox() {
+  adminAuthenticated = false;
+  turboEnabled = false;
   const box = document.getElementById("adminStatsBox");
   if (box) box.remove();
 }
 
+function syncAdminTurboUI() {
+  const wrap = document.getElementById("adminTurboWrap");
+  const cb = document.getElementById("adminTurboCheck");
+  const slider = document.getElementById("adminTurboSlider");
+  const valSpan = document.getElementById("adminTurboVal");
+  if (!wrap || !cb || !slider) return;
+
+  const ownReady = isUsingOwnKey() && ((document.getElementById("apiKeyInput")?.value || "").trim().length > 0);
+  if (!ownReady) {
+    turboEnabled = false;
+    cb.checked = false;
+  }
+  cb.disabled = !ownReady;
+  slider.disabled = !ownReady || !turboEnabled;
+  wrap.classList.toggle("admin-turbo-disabled", !ownReady);
+  if (valSpan) valSpan.textContent = `${turboWorkers}개`;
+}
+
 function renderAdminStatsBox(data) {
+  adminAuthenticated = true;
   const box = getOrCreateAdminBox();
   box.innerHTML = "";
 
@@ -3028,6 +3861,49 @@ function renderAdminStatsBox(data) {
   line.append("오늘 ", todayCode, "명 · 전체 ", totalCode, "명");
   box.appendChild(line);
 
+  // 관리자 전용 터보 모드 (내 API키 사용 시 활성화)
+  const turboWrap = document.createElement("div");
+  turboWrap.id = "adminTurboWrap";
+  turboWrap.className = "admin-turbo-box";
+
+  const turboLabel = document.createElement("label");
+  turboLabel.className = "check-label";
+  const turboCb = document.createElement("input");
+  turboCb.type = "checkbox";
+  turboCb.id = "adminTurboCheck";
+  turboCb.checked = turboEnabled;
+  turboCb.addEventListener("change", () => {
+    turboEnabled = turboCb.checked;
+    syncAdminTurboUI();
+  });
+  const turboText = document.createElement("span");
+  turboText.textContent = "터보 모드 (내 API 전용)";
+  turboLabel.append(turboCb, turboText);
+
+  const sliderRow = document.createElement("div");
+  sliderRow.className = "admin-turbo-slider-row";
+  const sliderLabel = document.createElement("span");
+  sliderLabel.textContent = "동시 요청";
+  const slider = document.createElement("input");
+  slider.type = "range";
+  slider.id = "adminTurboSlider";
+  slider.min = "2";
+  slider.max = "10";
+  slider.step = "1";
+  slider.value = String(turboWorkers);
+  const valSpan = document.createElement("span");
+  valSpan.id = "adminTurboVal";
+  valSpan.textContent = `${turboWorkers}개`;
+  slider.addEventListener("input", () => {
+    turboWorkers = Number(slider.value) || 5;
+    valSpan.textContent = `${turboWorkers}개`;
+  });
+  sliderRow.append(sliderLabel, slider, valSpan);
+
+  turboWrap.append(turboLabel, sliderRow);
+  box.appendChild(turboWrap);
+  syncAdminTurboUI();
+
   const btnRow = document.createElement("div");
   btnRow.style.cssText = "display:flex;gap:6px;margin-top:8px;";
 
@@ -3037,8 +3913,7 @@ function renderAdminStatsBox(data) {
   refreshBtn.style.cssText = "flex:1;padding:4px 8px;font-size:12px;";
   refreshBtn.textContent = "새로고침";
   refreshBtn.addEventListener("click", async () => {
-    let pw = "";
-    try { pw = localStorage.getItem(ADMIN_PW_STORAGE_KEY) || ""; } catch {}
+    const pw = getStoredAdminPw();
     if (!pw) return;
     refreshBtn.disabled = true;
     try {
@@ -3055,7 +3930,7 @@ function renderAdminStatsBox(data) {
   logoutBtn.style.cssText = "flex:1;padding:4px 8px;font-size:12px;";
   logoutBtn.textContent = "로그아웃";
   logoutBtn.addEventListener("click", () => {
-    try { localStorage.removeItem(ADMIN_PW_STORAGE_KEY); } catch {}
+    clearStoredAdminPw();
     removeAdminBox();
   });
 
@@ -3112,7 +3987,7 @@ function renderAdminLoginBox() {
     try {
       const res = await fetchAdminStats(pw);
       if (res.ok) {
-        try { localStorage.setItem(ADMIN_PW_STORAGE_KEY, pw); } catch {}
+        setStoredAdminPw(pw);
         clearHash();
         renderAdminStatsBox(res.data);
       } else if (res.status === 403) {
@@ -3150,9 +4025,11 @@ function renderAdminLoginBox() {
 async function initAdminStats() {
   if (!isProxyConfigured()) return;
 
+  // 기존 localStorage 평문 비밀번호 잔여분 즉시 제거
+  try { localStorage.removeItem(ADMIN_PW_STORAGE_KEY); } catch {}
+
   const checkAdmin = async () => {
-    let savedPw = "";
-    try { savedPw = localStorage.getItem(ADMIN_PW_STORAGE_KEY) || ""; } catch {}
+    const savedPw = getStoredAdminPw();
 
     if (savedPw) {
       try {
@@ -3165,7 +4042,7 @@ async function initAdminStats() {
           return;
         }
         if (res.status === 403) {
-          try { localStorage.removeItem(ADMIN_PW_STORAGE_KEY); } catch {}
+          clearStoredAdminPw();
         }
       } catch {
         return;

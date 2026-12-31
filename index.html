@@ -34,7 +34,7 @@
 
     /* 사이드바 (상단 스크롤 + 하단 고정 조회 버튼) */
     .sidebar {
-      width: 332px;
+      width: 340px;
       flex-shrink: 0;
       background: var(--sidebar-bg);
       border-right: 1px solid var(--border);
@@ -53,10 +53,26 @@
       flex: 1;
       min-height: 0;
       overflow-y: auto;
-      padding: 14px 14px 16px;
+      scrollbar-gutter: stable;
+      scrollbar-width: thin;
+      scrollbar-color: #cbd5e1 transparent;
+      padding: 14px 8px 16px 14px;
       display: flex;
       flex-direction: column;
       gap: 10px;
+    }
+    .sidebar-scroll::-webkit-scrollbar {
+      width: 6px;
+    }
+    .sidebar-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .sidebar-scroll::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 3px;
+    }
+    .sidebar-scroll::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
     }
     .sidebar-scroll > * {
       flex-shrink: 0;
@@ -368,6 +384,12 @@
     }
     details.adv-card summary::-webkit-details-marker { display: none; }
     details.adv-card summary:hover { background: #fafbfc; }
+    details.adv-card summary:focus { outline: none; }
+    details.adv-card summary:focus-visible {
+      outline: 2px solid rgba(192, 57, 43, 0.35);
+      outline-offset: -2px;
+      border-radius: 10px;
+    }
     .adv-summary-left {
       display: flex;
       align-items: center;
@@ -630,6 +652,11 @@
       cursor: pointer;
       font-weight: 600;
       user-select: none;
+    }
+    details.sido-group summary:focus { outline: none; }
+    details.sido-group summary:focus-visible {
+      outline: 2px solid rgba(192, 57, 43, 0.35);
+      outline-offset: -2px;
     }
     .region-grid {
       display: grid;

@@ -47,6 +47,13 @@ class BotCheckError extends Error {
   }
 }
 
+class QueryAbortedError extends Error {
+  constructor() {
+    super("Query aborted");
+    this.name = "QueryAbortedError";
+  }
+}
+
 let stationLookup = null;
 let routeList = [];
 let routeByIdMap = new Map();
@@ -64,6 +71,7 @@ let lastResult = null;
 let collapsedRoutes = new Set();
 let manualOpsValues = new Map(); // `${routeId}|${metricType}|${goffCol}` -> number
 let isRunning = false;
+let activeQueryAbortController = null;
 let proxySessionToken = "";
 let proxySessionExpiresAt = 0;
 let turnstileWidgetId = null;
@@ -841,8 +849,21 @@ function addRouteCodesFromText(rawText) {
 }
 
 // --- API Fetching ---
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
+function sleep(ms, signal) {
+  if (signal && signal.aborted) {
+    return Promise.reject(new QueryAbortedError());
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new QueryAbortedError());
+    };
+    const t = setTimeout(() => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function isTurboActive() {
@@ -852,12 +873,13 @@ function isTurboActive() {
   return key.trim().length > 0;
 }
 
-async function acquireTurboSlot(minGapMs = 150) {
+async function acquireTurboSlot(minGapMs = 150, signal = null) {
+  if (signal && signal.aborted) throw new QueryAbortedError();
   const now = Date.now();
   const next = Math.max(now, lastTurboSlotTime + minGapMs);
   lastTurboSlotTime = next;
   const wait = next - now;
-  if (wait > 0) await sleep(wait);
+  if (wait > 0) await sleep(wait, signal);
 }
 
 function isPerSecondLimitText(text) {
@@ -915,7 +937,7 @@ function extractItems(body) {
 
 async function fetchPage({
   url, serviceKey, dateParamName, dateValue, ctpvCd, sggCd, rteId, pageNo,
-  mode, maxRetries = 3, timeoutMs = 45000, turbo = false,
+  mode, maxRetries = 3, timeoutMs = 45000, turbo = false, signal = null,
 }) {
   const useOwn = isUsingOwnKey();
   const effectiveRetries = turbo ? Math.max(maxRetries, 5) : maxRetries;
@@ -940,13 +962,17 @@ async function fetchPage({
   let lastReason = "";
 
   for (let attempt = 1; attempt <= effectiveRetries; attempt++) {
+    if (signal && signal.aborted) throw new QueryAbortedError();
     if (turbo && useOwn) {
-      await acquireTurboSlot(150);
+      await acquireTurboSlot(150, signal);
     }
+    if (signal && signal.aborted) throw new QueryAbortedError();
     if (useOwn) {
       incrementOwnTraffic(serviceKey, mode);
     }
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (signal) signal.addEventListener("abort", onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let isPerSecRetry = false;
     try {
@@ -955,6 +981,7 @@ async function fetchPage({
         cache: "no-store",
       });
       clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onExternalAbort);
       const text = await res.text();
       if (res.status === 401) {
         proxySessionToken = "";
@@ -1098,7 +1125,10 @@ async function fetchPage({
       throw new Error("예상치 못한 응답 형식");
     } catch (err) {
       clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onExternalAbort);
+      if (signal && signal.aborted) throw new QueryAbortedError();
       if (
+        err instanceof QueryAbortedError ||
         err instanceof TrafficExceededError ||
         err instanceof RateLimitedError ||
         err instanceof BotCheckError
@@ -1116,7 +1146,7 @@ async function fetchPage({
         const delayMs = isPerSecRetry
           ? (800 * attempt + Math.floor(Math.random() * 400))
           : (2000 * attempt);
-        await sleep(delayMs);
+        await sleep(delayMs, signal);
       } else {
         return { data: null, errorReason: lastReason };
       }
@@ -1126,7 +1156,8 @@ async function fetchPage({
 }
 
 // 원자 단위 조회 (mode + rteId + sggCd + dateVal) — 캐시 적중 시 API 미호출, 성공 건 즉시 캐시 저장
-async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheOnly = false, turbo = false }) {
+async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheOnly = false, turbo = false, signal = null }) {
+  if (signal && signal.aborted) throw new QueryAbortedError();
   const cacheUrl = buildAtomicCacheUrl(mode, rteId, sggCd, dateVal);
   const cached = await readAtomicCache(cacheUrl);
   if (cached) {
@@ -1145,7 +1176,7 @@ async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheO
 
   const firstRes = await fetchPage({
     url, serviceKey, dateParamName, dateValue: dateVal, ctpvCd, sggCd, rteId,
-    pageNo: 1, mode, timeoutMs, turbo,
+    pageNo: 1, mode, timeoutMs, turbo, signal,
   });
 
   if (!firstRes || !firstRes.data) {
@@ -1163,9 +1194,10 @@ async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheO
     const allPages = [extractItems(body)];
     const totalPages = Math.ceil(totalCount / numOfRows);
     for (let p = 2; p <= totalPages; p++) {
+      if (signal && signal.aborted) throw new QueryAbortedError();
       const pageRes = await fetchPage({
         url, serviceKey, dateParamName, dateValue: dateVal, ctpvCd, sggCd, rteId,
-        pageNo: p, mode, timeoutMs, turbo,
+        pageNo: p, mode, timeoutMs, turbo, signal,
       });
       if (pageRes && pageRes.data) {
         allPages.push(extractItems(pageRes.data.Response.body || {}));
@@ -1190,12 +1222,16 @@ async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheO
   return { items: collected, failed: unitFailed, fromCache: false, errorReason: lastErrorReason };
 }
 
-async function runTasksWithConcurrency(tasks, concurrency) {
+async function runTasksWithConcurrency(tasks, concurrency, signal = null) {
   const limit = Math.max(1, Math.min(concurrency, tasks.length || 1));
   let idx = 0;
   let fatalErr = null;
   const worker = async () => {
     while (!fatalErr) {
+      if (signal && signal.aborted) {
+        fatalErr = new QueryAbortedError();
+        throw fatalErr;
+      }
       const cur = idx++;
       if (cur >= tasks.length) break;
       try {
@@ -1265,7 +1301,7 @@ async function fetchPeriodForRoutes({
   useMissingSearch = false, turbo = false, workers = 1,
   year, month, divisorDays,
   startStr, endStr, includeNoData, extraHolidays,
-  onStep, cacheOnly = false,
+  onStep, cacheOnly = false, signal = null,
 }) {
   const routeDataMap = new Map();
   let failedCount = 0;
@@ -1286,7 +1322,7 @@ async function fetchPeriodForRoutes({
       for (const sggRaw of sggList) {
         const sggCd = String(sggRaw);
         tasks.push(async () => {
-          const res = await fetchAtomicUnit({ mode, serviceKey, rteId: route.id, sggCd, dateVal, cacheOnly, turbo: concurrency > 1 });
+          const res = await fetchAtomicUnit({ mode, serviceKey, rteId: route.id, sggCd, dateVal, cacheOnly, turbo: concurrency > 1, signal });
           if (res.failed) {
             failedCount++;
             if (res.errorReason) errorReasons.add(res.errorReason);
@@ -1298,9 +1334,12 @@ async function fetchPeriodForRoutes({
     }
 
     if (concurrency > 1) {
-      await runTasksWithConcurrency(tasks, concurrency);
+      await runTasksWithConcurrency(tasks, concurrency, signal);
     } else {
-      for (const t of tasks) await t();
+      for (const t of tasks) {
+        if (signal && signal.aborted) throw new QueryAbortedError();
+        await t();
+      }
     }
 
     for (const route of routes) {
@@ -1328,7 +1367,7 @@ async function fetchPeriodForRoutes({
       for (const sggRaw of sggList) {
         const sggCd = String(sggRaw);
         tasks.push(async () => {
-          const res = await fetchAtomicUnit({ mode: "daily", serviceKey, rteId: route.id, sggCd, dateVal: ymd, cacheOnly, turbo: concurrency > 1 });
+          const res = await fetchAtomicUnit({ mode: "daily", serviceKey, rteId: route.id, sggCd, dateVal: ymd, cacheOnly, turbo: concurrency > 1, signal });
           if (res.failed) {
             failedCount++;
             if (res.errorReason) errorReasons.add(res.errorReason);
@@ -1344,9 +1383,12 @@ async function fetchPeriodForRoutes({
   }
 
   if (concurrency > 1) {
-    await runTasksWithConcurrency(tasks, concurrency);
+    await runTasksWithConcurrency(tasks, concurrency, signal);
   } else {
-    for (const t of tasks) await t();
+    for (const t of tasks) {
+      if (signal && signal.aborted) throw new QueryAbortedError();
+      await t();
+    }
   }
 
   for (const route of routes) {
@@ -3287,10 +3329,18 @@ function showError(msg) {
 }
 
 function setSidebarDisabled(disabled) {
-  const sidebar = document.querySelector(".sidebar");
-  if (!sidebar) return;
-  sidebar.classList.toggle("is-busy", disabled);
-  sidebar.inert = disabled;
+  const scrollArea = document.getElementById("sidebarScroll");
+  if (scrollArea) {
+    scrollArea.classList.toggle("is-busy", disabled);
+    for (const child of scrollArea.children) {
+      child.inert = disabled;
+    }
+  }
+  const turnstileWrap = document.getElementById("turnstileWrap");
+  if (turnstileWrap) {
+    turnstileWrap.classList.toggle("is-busy", disabled);
+    turnstileWrap.inert = disabled;
+  }
 }
 
 function setProgress(cur, total) {
@@ -3423,6 +3473,13 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
   updateModeVisibility();
+
+  document.getElementById("clearRoutesBtn").addEventListener("click", () => {
+    selectedRoutes = [];
+    document.getElementById("routeIdInput").value = "";
+    renderSelectedRoutes();
+    updateRouteModalUI();
+  });
 
   document.getElementById("routeIdInput").addEventListener("keydown", e => {
     if (e.key === "Enter") {
@@ -3602,9 +3659,17 @@ document.addEventListener("DOMContentLoaded", () => {
     handleOpsCellInput(inp);
   });
 
-  // Run query
+  // Run / Stop query
   document.getElementById("runBtn").addEventListener("click", async () => {
-    if (isRunning) return;
+    const runBtn = document.getElementById("runBtn");
+    if (isRunning) {
+      if (activeQueryAbortController) {
+        runBtn.disabled = true;
+        runBtn.textContent = "중지 중...";
+        activeQueryAbortController.abort();
+      }
+      return;
+    }
     showError("");
 
     const routeInput = document.getElementById("routeIdInput");
@@ -3664,8 +3729,11 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     isRunning = true;
-    const runBtn = document.getElementById("runBtn");
-    runBtn.disabled = true;
+    activeQueryAbortController = new AbortController();
+    const querySignal = activeQueryAbortController.signal;
+    runBtn.disabled = false;
+    runBtn.textContent = "중지";
+    runBtn.classList.add("btn-stop");
     setSidebarDisabled(true);
 
     const totalSteps = totalSggPerDay * daysCount * (compareYoY ? 2 : 1);
@@ -3681,7 +3749,7 @@ document.addEventListener("DOMContentLoaded", () => {
         mode, serviceKey, routes: routesToQuery, baseSggList, overridesMap: overridesSnapshot,
         useAutoRegion, useMissingSearch, turbo: useTurbo, workers: workerCount,
         year, month, divisorDays, startStr, endStr, includeNoData, extraHolidays,
-        onStep,
+        onStep, signal: querySignal,
       });
 
       let prevRouteMap = null;
@@ -3702,6 +3770,7 @@ document.addEventListener("DOMContentLoaded", () => {
           includeNoData,
           extraHolidays,
           onStep,
+          signal: querySignal,
         });
         prevRouteMap = prevRes.routeDataMap;
         prevFailedCount = prevRes.failedCount;
@@ -3761,7 +3830,9 @@ document.addEventListener("DOMContentLoaded", () => {
         showError(`일부 요청(${failed}건)이 응답 오류로 누락되었습니다.${reasonSuffix} 정상 조회된 데이터는 캐시에 저장되어 다시 조회 시 누락분만 재요청합니다.`);
       }
     } catch (err) {
-      if (err instanceof TrafficExceededError) {
+      if (err instanceof QueryAbortedError) {
+        showError("조회가 중지되었습니다. 중지 전까지 완료된 요청은 캐시에 저장되어 다시 조회 시 이어서 불러옵니다.");
+      } else if (err instanceof TrafficExceededError) {
         if (isUsingOwnKey()) {
           showError("오늘의 트래픽을 전부 소진하였습니다. 내일 다시 시도하십시오.");
         } else {
@@ -3772,7 +3843,10 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     } finally {
       isRunning = false;
+      activeQueryAbortController = null;
       runBtn.disabled = false;
+      runBtn.textContent = "조회";
+      runBtn.classList.remove("btn-stop");
       setSidebarDisabled(false);
     }
   });

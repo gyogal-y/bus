@@ -1263,17 +1263,52 @@ function generateDates(startStr, endStr) {
   return dates;
 }
 
+const DOW_KO_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
+const DOW_WEEKDAY_KEYS = { 1: "mon", 2: "tue", 3: "wed", 4: "thu", 5: "fri" };
+const DAY_BUCKET_KEYS = ["weekday", "mon", "tue", "wed", "thu", "fri", "sat", "holiday"];
+
+function formatYmdWithDow(ymd) {
+  const s = String(ymd || "").trim();
+  if (!/^\d{8}$/.test(s)) return s;
+  const y = Number(s.slice(0, 4));
+  const m = Number(s.slice(4, 6));
+  const d = Number(s.slice(6, 8));
+  const dt = new Date(y, m - 1, d);
+  const dow = DOW_KO_LABELS[dt.getDay()] || "";
+  return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}(${dow})`;
+}
+
+function shiftYmdMinusOneYear(ymd) {
+  const s = String(ymd || "").trim();
+  if (!/^\d{8}$/.test(s)) return s;
+  const y = Number(s.slice(0, 4)) - 1;
+  const m = Number(s.slice(4, 6));
+  let d = Number(s.slice(6, 8));
+  const maxD = new Date(y, m, 0).getDate();
+  if (d > maxD) d = maxD;
+  return `${String(y).padStart(4, "0")}${String(m).padStart(2, "0")}${String(d).padStart(2, "0")}`;
+}
+
 function applyDailyDayTypes(rawItems, dates, validDateSet, includeNoData, extraHolidays) {
   const extraSet = new Set(extraHolidays);
-  const dayCounts = { all: dates.length, weekday: 0, sat: 0, holiday: 0 };
+  const dayCounts = { all: dates.length, weekday: 0, mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, holiday: 0 };
   const dateTypeMap = new Map();
+  const dateDowKeyMap = new Map();
 
   for (const { ymd, dow } of dates) {
     let dt = "weekday";
-    if (extraSet.has(ymd) || KR_HOLIDAYS.has(ymd) || dow === 0) dt = "holiday";
-    else if (dow === 6) dt = "sat";
+    let dk = DOW_WEEKDAY_KEYS[dow] || "mon";
+    if (extraSet.has(ymd) || KR_HOLIDAYS.has(ymd) || dow === 0) {
+      dt = "holiday";
+      dk = "holiday";
+    } else if (dow === 6) {
+      dt = "sat";
+      dk = "sat";
+    }
     dateTypeMap.set(ymd, dt);
+    dateDowKeyMap.set(ymd, dk);
     dayCounts[dt]++;
+    if (dt === "weekday") dayCounts[dk]++;
   }
 
   const taggedItems = rawItems.map(item => {
@@ -1281,15 +1316,18 @@ function applyDailyDayTypes(rawItems, dates, validDateSet, includeNoData, extraH
     return {
       ...item,
       _day_type: dateTypeMap.get(ymd) || "weekday",
+      _dow_key: dateDowKeyMap.get(ymd) || "mon",
     };
   });
 
   let calcDayCounts = dayCounts;
   if (!includeNoData) {
-    calcDayCounts = { all: validDateSet.size, weekday: 0, sat: 0, holiday: 0 };
+    calcDayCounts = { all: validDateSet.size, weekday: 0, mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, holiday: 0 };
     for (const d of validDateSet) {
       const dt = dateTypeMap.get(d);
       if (dt) calcDayCounts[dt]++;
+      const dk = dateDowKeyMap.get(d);
+      if (dt === "weekday" && dk) calcDayCounts[dk]++;
     }
   }
 
@@ -1410,19 +1448,13 @@ async function fetchPeriodForRoutes({
 }
 
 // --- Aggregation, Multi-Route, YoY, DailyAvg, Manual Per-Vehicle / Per-Trip ---
-function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, useTimeZone) {
+function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, useTimeZone, dailyViewMode = "dow") {
   const nmMap = new Map();
   const groupMap = new Map();
   const utOrderMap = new Map();
   const bySttnMap = new Map();
 
-  const totalRaw = {
-    ride: 0, goff: 0,
-    weekday: { ride: 0, goff: 0 },
-    sat: { ride: 0, goff: 0 },
-    holiday: { ride: 0, goff: 0 },
-    tzRide: {}, tzGoff: {},
-  };
+  const totalRaw = makeEmptyRawBucket(true);
   const utTotalsRaw = new Map();
 
   for (const item of rawItems) {
@@ -1435,6 +1467,7 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
     const utNm = String(item.users_type_nm ?? "").trim() || utCd;
     const tz = String(item.tzon ?? "").trim().padStart(2, "0");
     const dayType = item._day_type || "weekday";
+    const dowKey = item._dow_key || "mon";
 
     const stKey = `${seq}|${sttnId}`;
     if (sttnNm && !nmMap.has(stKey)) nmMap.set(stKey, sttnNm);
@@ -1444,11 +1477,7 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
     if (!groupMap.has(gKey)) {
       groupMap.set(gKey, {
         seq, sttnId, utCd, utNm,
-        ride: 0, goff: 0,
-        weekday: { ride: 0, goff: 0 },
-        sat: { ride: 0, goff: 0 },
-        holiday: { ride: 0, goff: 0 },
-        tzRide: {}, tzGoff: {},
+        ...makeEmptyRawBucket(true),
       });
     }
     const g = groupMap.get(gKey);
@@ -1458,6 +1487,10 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
       g[dayType].ride += ride;
       g[dayType].goff += goff;
     }
+    if (dayType === "weekday" && g[dowKey]) {
+      g[dowKey].ride += ride;
+      g[dowKey].goff += goff;
+    }
     if (useTimeZone && tz) {
       g.tzRide[tz] = (g.tzRide[tz] || 0) + ride;
       g.tzGoff[tz] = (g.tzGoff[tz] || 0) + goff;
@@ -1465,12 +1498,7 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
 
     const stMatchKey = useUserType ? `${sttnId}|${utCd}|${utNm}` : sttnId;
     if (!bySttnMap.has(stMatchKey)) {
-      bySttnMap.set(stMatchKey, {
-        ride: 0, goff: 0,
-        weekday: { ride: 0, goff: 0 },
-        sat: { ride: 0, goff: 0 },
-        holiday: { ride: 0, goff: 0 },
-      });
+      bySttnMap.set(stMatchKey, makeEmptyRawBucket(false));
     }
     const sm = bySttnMap.get(stMatchKey);
     sm.ride += ride;
@@ -1479,12 +1507,20 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
       sm[dayType].ride += ride;
       sm[dayType].goff += goff;
     }
+    if (dayType === "weekday" && sm[dowKey]) {
+      sm[dowKey].ride += ride;
+      sm[dowKey].goff += goff;
+    }
 
     totalRaw.ride += ride;
     totalRaw.goff += goff;
     if (totalRaw[dayType]) {
       totalRaw[dayType].ride += ride;
       totalRaw[dayType].goff += goff;
+    }
+    if (dayType === "weekday" && totalRaw[dowKey]) {
+      totalRaw[dowKey].ride += ride;
+      totalRaw[dowKey].goff += goff;
     }
     if (useTimeZone && tz) {
       totalRaw.tzRide[tz] = (totalRaw.tzRide[tz] || 0) + ride;
@@ -1493,13 +1529,7 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
 
     if (useUserType) {
       if (!utTotalsRaw.has(utNm)) {
-        utTotalsRaw.set(utNm, {
-          ride: 0, goff: 0,
-          weekday: { ride: 0, goff: 0 },
-          sat: { ride: 0, goff: 0 },
-          holiday: { ride: 0, goff: 0 },
-          tzRide: {}, tzGoff: {},
-        });
+        utTotalsRaw.set(utNm, makeEmptyRawBucket(true));
       }
       const ut = utTotalsRaw.get(utNm);
       ut.ride += ride;
@@ -1507,6 +1537,10 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
       if (ut[dayType]) {
         ut[dayType].ride += ride;
         ut[dayType].goff += goff;
+      }
+      if (dayType === "weekday" && ut[dowKey]) {
+        ut[dowKey].ride += ride;
+        ut[dowKey].goff += goff;
       }
       if (useTimeZone && tz) {
         ut.tzRide[tz] = (ut.tzRide[tz] || 0) + ride;
@@ -1517,8 +1551,8 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
 
   const calcValues = src => {
     const out = {};
-    if (mode === "annual" || mode === "monthly") {
-      const div = useDailyAvg ? (meta.calcDays || 1) : 1;
+    if (mode === "annual" || mode === "monthly" || mode === "daily_single") {
+      const div = (mode === "daily_single" || !useDailyAvg) ? 1 : (meta.calcDays || 1);
       out["승차"] = src.ride / div;
       out["하차"] = src.goff / div;
       if (useTimeZone) {
@@ -1528,19 +1562,36 @@ function aggregateRouteItems(rawItems, mode, meta, useDailyAvg, useUserType, use
         }
       }
     } else {
-      const c = meta.calcDayCounts || { all: 0, weekday: 0, sat: 0, holiday: 0 };
+      const c = meta.calcDayCounts || { all: 0, weekday: 0, mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, holiday: 0 };
       const dAll = useDailyAvg ? c.all : 1;
-      const dW = useDailyAvg ? c.weekday : 1;
-      const dS = useDailyAvg ? c.sat : 1;
-      const dH = useDailyAvg ? c.holiday : 1;
-      out["전체 승차"] = dAll > 0 ? src.ride / dAll : 0;
-      out["전체 하차"] = dAll > 0 ? src.goff / dAll : 0;
-      out["평일 승차"] = dW > 0 ? src.weekday.ride / dW : 0;
-      out["평일 하차"] = dW > 0 ? src.weekday.goff / dW : 0;
-      out["토 승차"] = dS > 0 ? src.sat.ride / dS : 0;
-      out["토 하차"] = dS > 0 ? src.sat.goff / dS : 0;
-      out["공 승차"] = dH > 0 ? src.holiday.ride / dH : 0;
-      out["공 하차"] = dH > 0 ? src.holiday.goff / dH : 0;
+      if (dailyViewMode === "none") {
+        out["승차"] = dAll > 0 ? src.ride / dAll : 0;
+        out["하차"] = dAll > 0 ? src.goff / dAll : 0;
+      } else if (dailyViewMode === "dowSplit") {
+        out["전체 승차"] = dAll > 0 ? src.ride / dAll : 0;
+        out["전체 하차"] = dAll > 0 ? src.goff / dAll : 0;
+        const splitDefs = [
+          ["mon", "월"], ["tue", "화"], ["wed", "수"], ["thu", "목"], ["fri", "금"],
+          ["sat", "토"], ["holiday", "공"],
+        ];
+        for (const [k, lbl] of splitDefs) {
+          const d = useDailyAvg ? (c[k] || 0) : 1;
+          out[`${lbl} 승차`] = d > 0 ? (src[k]?.ride || 0) / d : 0;
+          out[`${lbl} 하차`] = d > 0 ? (src[k]?.goff || 0) / d : 0;
+        }
+      } else {
+        const dW = useDailyAvg ? c.weekday : 1;
+        const dS = useDailyAvg ? c.sat : 1;
+        const dH = useDailyAvg ? c.holiday : 1;
+        out["전체 승차"] = dAll > 0 ? src.ride / dAll : 0;
+        out["전체 하차"] = dAll > 0 ? src.goff / dAll : 0;
+        out["평일 승차"] = dW > 0 ? src.weekday.ride / dW : 0;
+        out["평일 하차"] = dW > 0 ? src.weekday.goff / dW : 0;
+        out["토 승차"] = dS > 0 ? src.sat.ride / dS : 0;
+        out["토 하차"] = dS > 0 ? src.sat.goff / dS : 0;
+        out["공 승차"] = dH > 0 ? src.holiday.ride / dH : 0;
+        out["공 하차"] = dH > 0 ? src.holiday.goff / dH : 0;
+      }
       if (useTimeZone) {
         for (const tz of TIME_ZONES) {
           out[`${tz}시 승차`] = dAll > 0 ? (src.tzRide?.[tz] || 0) / dAll : 0;
@@ -1640,7 +1691,7 @@ function buildManualMetricRow({
 function addRawCounts(dst, src, useTimeZone) {
   dst.ride += src.ride || 0;
   dst.goff += src.goff || 0;
-  for (const dt of ["weekday", "sat", "holiday"]) {
+  for (const dt of DAY_BUCKET_KEYS) {
     if (dst[dt] && src[dt]) {
       dst[dt].ride += src[dt].ride || 0;
       dst[dt].goff += src[dt].goff || 0;
@@ -1660,6 +1711,11 @@ function makeEmptyRawBucket(includeTz) {
   const b = {
     ride: 0, goff: 0,
     weekday: { ride: 0, goff: 0 },
+    mon: { ride: 0, goff: 0 },
+    tue: { ride: 0, goff: 0 },
+    wed: { ride: 0, goff: 0 },
+    thu: { ride: 0, goff: 0 },
+    fri: { ride: 0, goff: 0 },
     sat: { ride: 0, goff: 0 },
     holiday: { ride: 0, goff: 0 },
   };
@@ -1668,6 +1724,18 @@ function makeEmptyRawBucket(includeTz) {
     b.tzGoff = {};
   }
   return b;
+}
+
+function pruneRouteMergeGroupsForRoutes(routes) {
+  const validIds = new Set((routes || []).map(r => r.id));
+  routeMergeGroups = routeMergeGroups.filter(g => {
+    if (!g || !g.mainId || !validIds.has(g.mainId)) return false;
+    if (!Array.isArray(g.branchIds) || !g.branchIds.length) return false;
+    return g.branchIds.every(bid => validIds.has(bid));
+  });
+  if (!routeMergeGroups.some(g => g.id === activeMergeGroupId)) {
+    activeMergeGroupId = routeMergeGroups.length ? routeMergeGroups[routeMergeGroups.length - 1].id : null;
+  }
 }
 
 function getEffectiveDisplayEntities(routes) {
@@ -1699,7 +1767,7 @@ function getEffectiveDisplayEntities(routes) {
   return entities;
 }
 
-function aggregateMergedEntity(entity, routeMap, mode, useDailyAvg, useUserType, useTimeZone) {
+function aggregateMergedEntity(entity, routeMap, mode, useDailyAvg, useUserType, useTimeZone, dailyViewMode = "dow") {
   const mainEntry = routeMap ? routeMap.get(entity.mainRoute.id) : null;
   const branchEntries = entity.branchIds
     .map(bid => routeMap ? routeMap.get(bid) : null)
@@ -1715,7 +1783,8 @@ function aggregateMergedEntity(entity, routeMap, mode, useDailyAvg, useUserType,
     baseMeta,
     useDailyAvg,
     useUserType,
-    useTimeZone
+    useTimeZone,
+    dailyViewMode
   );
 
   if (!branchEntries.length) return mainAgg;
@@ -1737,7 +1806,7 @@ function aggregateMergedEntity(entity, routeMap, mode, useDailyAvg, useUserType,
   const branchNmMap = new Map();
 
   for (const bEntry of branchEntries) {
-    const bAgg = aggregateRouteItems(bEntry.rawItems, mode, baseMeta, useDailyAvg, useUserType, useTimeZone);
+    const bAgg = aggregateRouteItems(bEntry.rawItems, mode, baseMeta, useDailyAvg, useUserType, useTimeZone, dailyViewMode);
 
     // 총합 및 이용자 유형별 총합 합산
     addRawCounts(mainAgg.totalRaw, bAgg.totalRaw, useTimeZone);
@@ -1846,21 +1915,69 @@ function aggregateMergedEntity(entity, routeMap, mode, useDailyAvg, useUserType,
   return mainAgg;
 }
 
+function buildSingleDateRouteMap(entity, routeMap, targetYmd) {
+  if (!routeMap) return null;
+  const out = new Map();
+  const ids = [entity.mainRoute.id, ...entity.branchIds];
+  for (const id of ids) {
+    const entry = routeMap.get(id);
+    if (!entry || !entry.rawItems || !entry.rawItems.length) continue;
+    const filtered = entry.rawItems.filter(it => String(it._ymd || it.opr_ymd || "").trim() === targetYmd);
+    if (filtered.length) {
+      out.set(id, {
+        route: entry.route,
+        rawItems: filtered,
+        meta: { calcDays: 1 },
+      });
+    }
+  }
+  return out;
+}
+
+function collectEntityDates(entity, routeMap) {
+  const dateSet = new Set();
+  if (!routeMap) return [];
+  const ids = [entity.mainRoute.id, ...entity.branchIds];
+  for (const id of ids) {
+    const entry = routeMap.get(id);
+    if (!entry || !entry.rawItems) continue;
+    for (const it of entry.rawItems) {
+      const ymd = String(it._ymd || it.opr_ymd || "").trim();
+      if (ymd) dateSet.add(ymd);
+    }
+  }
+  return [...dateSet].sort();
+}
+
 function buildMultiRouteViewData(
-  result, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip
+  result, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip, dailyViewMode = "dow"
 ) {
   const { mode, routes, curRouteMap, prevRouteMap, compareYoY } = result;
   const idCols = ["정류장 코드", "정류장 순번", "정류장 명칭"];
   if (useUserType) idCols.push("이용자 유형");
 
-  const basePairs = (mode === "annual" || mode === "monthly")
-    ? [["승차", "하차"]]
-    : [
-        ["전체 승차", "전체 하차"],
-        ["평일 승차", "평일 하차"],
-        ["토 승차", "토 하차"],
-        ["공 승차", "공 하차"],
-      ];
+  let basePairs;
+  if (mode === "annual" || mode === "monthly" || dailyViewMode === "none" || dailyViewMode === "date") {
+    basePairs = [["승차", "하차"]];
+  } else if (dailyViewMode === "dowSplit") {
+    basePairs = [
+      ["전체 승차", "전체 하차"],
+      ["월 승차", "월 하차"],
+      ["화 승차", "화 하차"],
+      ["수 승차", "수 하차"],
+      ["목 승차", "목 하차"],
+      ["금 승차", "금 하차"],
+      ["토 승차", "토 하차"],
+      ["공 승차", "공 하차"],
+    ];
+  } else {
+    basePairs = [
+      ["전체 승차", "전체 하차"],
+      ["평일 승차", "평일 하차"],
+      ["토 승차", "토 하차"],
+      ["공 승차", "공 하차"],
+    ];
+  }
 
   const diffSuffix = usePercent ? " 증감(%)" : " 증감";
   const numericCols = [];
@@ -1894,27 +2011,20 @@ function buildMultiRouteViewData(
   const entities = getEffectiveDisplayEntities(routes);
   const displayedRouteIds = [];
 
-  for (const entity of entities) {
-    const curAgg = aggregateMergedEntity(entity, curRouteMap, mode, useDailyAvg, useUserType, useTimeZone);
-    if (!curAgg || !curAgg.hasData) continue;
-
-    const prevAgg = (compareYoY && prevRouteMap)
-      ? aggregateMergedEntity(entity, prevRouteMap, mode, useDailyAvg, useUserType, false)
-      : null;
-
-    const routeDisplayNo = entity.no;
-    displayedRouteIds.push(entity.id);
+  const appendBlockRows = ({ blockId, routeDisplayNo, dateLabel, curAgg, prevAgg }) => {
+    displayedRouteIds.push(blockId);
 
     // 1. 노선 총합 행
     const curTotalVals = curAgg.calcValues(curAgg.totalRaw);
     const prevTotalVals = prevAgg ? prevAgg.calcValues(prevAgg.totalRaw) : null;
     const totalRow = {
-      "정류장 코드": routeDisplayNo,
+      "정류장 코드": dateLabel ? `${routeDisplayNo}\n${dateLabel}` : routeDisplayNo,
       "정류장 순번": null,
       "정류장 명칭": "총합",
       _rowType: "routeTotal",
-      _routeId: entity.id,
+      _routeId: blockId,
       _routeNo: routeDisplayNo,
+      _dateLabel: dateLabel || "",
       _isMetric: false,
     };
     if (useUserType) totalRow["이용자 유형"] = "전체";
@@ -1931,7 +2041,7 @@ function buildMultiRouteViewData(
     // 2. 대당 승차량 행 (체크 시, 하차 칼럼에 운행대수 직접 입력)
     if (showPerVehicle) {
       rows.push(buildManualMetricRow({
-        routeId: entity.id,
+        routeId: blockId,
         metricType: "veh",
         label: "대당 승차량",
         basePairs,
@@ -1948,7 +2058,7 @@ function buildMultiRouteViewData(
     // 3. 회당 승차량 행 (체크 시, 하차 칼럼에 운행횟수 직접 입력)
     if (showPerTrip) {
       rows.push(buildManualMetricRow({
-        routeId: entity.id,
+        routeId: blockId,
         metricType: "trip",
         label: "회당 승차량",
         basePairs,
@@ -1977,7 +2087,7 @@ function buildMultiRouteViewData(
           "정류장 명칭": "총합",
           "이용자 유형": utNm,
           _rowType: "utTotal",
-          _routeId: entity.id,
+          _routeId: blockId,
           _isMetric: false,
         };
         for (const col of numericCols) {
@@ -2010,7 +2120,7 @@ function buildMultiRouteViewData(
         "정류장 순번": g.seq,
         "정류장 명칭": curAgg.nmMap.get(`${g.seq}|${g.sttnId}`) || "",
         _rowType: "station",
-        _routeId: entity.id,
+        _routeId: blockId,
         _isMetric: false,
         _isBranchOnly: !!g._isBranchOnly,
       };
@@ -2029,6 +2139,47 @@ function buildMultiRouteViewData(
         }
       }
       rows.push(r);
+    }
+  };
+
+  for (const entity of entities) {
+    if (mode === "daily" && dailyViewMode === "date") {
+      const entityDates = collectEntityDates(entity, curRouteMap);
+      for (const ymd of entityDates) {
+        const curDateMap = buildSingleDateRouteMap(entity, curRouteMap, ymd);
+        const curAgg = aggregateMergedEntity(entity, curDateMap, "daily_single", false, useUserType, useTimeZone, "date");
+        if (!curAgg || !curAgg.hasData) continue;
+
+        let prevAgg = null;
+        if (compareYoY && prevRouteMap) {
+          const prevYmd = shiftYmdMinusOneYear(ymd);
+          const prevDateMap = buildSingleDateRouteMap(entity, prevRouteMap, prevYmd);
+          prevAgg = aggregateMergedEntity(entity, prevDateMap, "daily_single", false, useUserType, false, "date");
+        }
+
+        appendBlockRows({
+          blockId: `${entity.id}::${ymd}`,
+          routeDisplayNo: entity.no,
+          dateLabel: formatYmdWithDow(ymd),
+          curAgg,
+          prevAgg,
+        });
+      }
+    } else {
+      const curAgg = aggregateMergedEntity(entity, curRouteMap, mode, useDailyAvg, useUserType, useTimeZone, dailyViewMode);
+      if (!curAgg || !curAgg.hasData) continue;
+
+      const prevAgg = (compareYoY && prevRouteMap)
+        ? aggregateMergedEntity(entity, prevRouteMap, mode, useDailyAvg, useUserType, false, dailyViewMode)
+        : null;
+
+      appendBlockRows({
+        blockId: entity.id,
+        routeDisplayNo: entity.no,
+        dateLabel: "",
+        curAgg,
+        prevAgg,
+      });
     }
   }
 
@@ -2085,7 +2236,7 @@ function formatHeaderHtml(col) {
   if (col.endsWith(" 증감")) {
     return `${escapeHtml(col.slice(0, -3))}<br>증감`;
   }
-  const m = col.match(/^(전체|평일|토|공|\d{2}시) (승차|하차)$/);
+  const m = col.match(/^(전체|평일|월|화|수|목|금|토|공|\d{2}시) (승차|하차)$/);
   if (m) {
     return `${escapeHtml(m[1])}<br>${escapeHtml(m[2])}`;
   }
@@ -2166,7 +2317,7 @@ function updateMergeButtonUI() {
   if (!btn) return;
   const routeCount = lastResult && Array.isArray(lastResult.routes) ? lastResult.routes.length : 0;
   btn.disabled = routeCount < 2;
-  const activeCount = routeMergeGroups.filter(g => g.branchIds && g.branchIds.length > 0).length;
+  const activeCount = routeMergeGroups.filter(g => g.mainId && g.branchIds && g.branchIds.length > 0).length;
   btn.textContent = activeCount > 0 ? `노선 합치기 (${activeCount})` : "노선 합치기";
   btn.classList.toggle("btn-has-override", activeCount > 0);
 }
@@ -2190,17 +2341,35 @@ function renderResultTable() {
     return;
   }
 
+  const isDaily = lastResult.mode === "daily";
+  const byDowWrap = document.getElementById("byDowToggleWrap");
+  const splitWeekdayWrap = document.getElementById("splitWeekdayToggleWrap");
+  const byDateWrap = document.getElementById("byDateToggleWrap");
+
   const useDailyAvg = document.getElementById("toggleDailyAvg").checked;
+  const useByDow = isDaily && !!document.getElementById("toggleByDow")?.checked;
+  const useSplitWeekday = useByDow && !!document.getElementById("toggleSplitWeekday")?.checked;
+  const useByDate = isDaily && !useByDow && !!document.getElementById("toggleByDate")?.checked;
   const useUserType = document.getElementById("toggleUserType").checked;
   const useTimeZone = document.getElementById("toggleTimeZone").checked;
   const showPerVehicle = document.getElementById("togglePerVehicle").checked;
   const showPerTrip = document.getElementById("togglePerTrip").checked;
   const usePercent = lastResult.compareYoY && document.getElementById("togglePercent").checked;
 
+  if (byDowWrap) byDowWrap.style.display = isDaily ? "inline-flex" : "none";
+  if (splitWeekdayWrap) splitWeekdayWrap.style.display = (isDaily && useByDow) ? "inline-flex" : "none";
+  if (byDateWrap) byDateWrap.style.display = isDaily ? "inline-flex" : "none";
   percentWrap.style.display = lastResult.compareYoY ? "inline-flex" : "none";
 
+  let dailyViewMode = "dow";
+  if (isDaily) {
+    if (useByDate) dailyViewMode = "date";
+    else if (useByDow) dailyViewMode = useSplitWeekday ? "dowSplit" : "dow";
+    else dailyViewMode = "none";
+  }
+
   const view = buildMultiRouteViewData(
-    lastResult, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip
+    lastResult, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip, dailyViewMode
   );
   const { columns, numericCols, diffCols, diffBaseMap, goffToRideMap, rows, entities } = view;
   lastResult.currentView = { ...view, useUserType, usePercent };
@@ -2266,7 +2435,11 @@ function renderResultTable() {
 
       if (r._rowType === "routeTotal") {
         if (col === "정류장 코드") {
-          html += `<td class="ctr" colspan="2"><span class="fold-icon">▼</span>${escapeHtml(r._routeNo)}</td>`;
+          if (r._dateLabel) {
+            html += `<td class="ctr route-date-cell" colspan="2"><span class="fold-icon">▼</span>${escapeHtml(r._routeNo)}<br><span class="route-date-sub">${escapeHtml(r._dateLabel)}</span></td>`;
+          } else {
+            html += `<td class="ctr" colspan="2"><span class="fold-icon">▼</span>${escapeHtml(r._routeNo)}</td>`;
+          }
           continue;
         }
         if (col === "정류장 순번") continue;
@@ -2410,7 +2583,7 @@ async function downloadExcel() {
       added.outlineLevel = 0;
       added.font = { bold: true };
       ws.mergeCells(excelRowNum, 1, excelRowNum, 2);
-      ws.getCell(excelRowNum, 1).alignment = { horizontal: "center", vertical: "middle" };
+      ws.getCell(excelRowNum, 1).alignment = { horizontal: "center", vertical: "middle", wrapText: !!r._dateLabel };
     } else {
       added.outlineLevel = 1;
       if (r._rowType === "utTotal") {
@@ -2482,7 +2655,7 @@ async function downloadExcel() {
           for (const item of entry.rawItems) {
             allRaw.push(item);
             for (const k of Object.keys(item)) {
-              if (k !== "_day_type" && k !== "_ymd") colSet.add(k);
+              if (k !== "_day_type" && k !== "_dow_key" && k !== "_ymd") colSet.add(k);
             }
           }
         }
@@ -2894,7 +3067,9 @@ function renderMergeRoutesModal() {
         ? `그룹 ${idx + 1}: ${mainNo}(외${grp.branchIds.length})`
         : `그룹 ${idx + 1}: ${mainNo}`;
     } else {
-      labelSpan.textContent = `그룹 ${idx + 1} (선택 대기)`;
+      labelSpan.textContent = grp.branchIds.length > 0
+        ? `그룹 ${idx + 1} (지정 대기 · 지선 ${grp.branchIds.length})`
+        : `그룹 ${idx + 1} (지정 대기)`;
     }
     tab.addEventListener("click", () => {
       activeMergeGroupId = grp.id;
@@ -2982,12 +3157,7 @@ function renderMergeRoutesModal() {
       if (!grp) grp = createEmptyMergeGroup();
 
       if (grp.mainId === r.id) {
-        if (grp.branchIds.length > 0) {
-          grp.mainId = grp.branchIds.shift();
-        } else {
-          routeMergeGroups = routeMergeGroups.filter(g => g.id !== grp.id);
-          activeMergeGroupId = routeMergeGroups.length ? routeMergeGroups[routeMergeGroups.length - 1].id : null;
-        }
+        grp.mainId = null;
       } else if (grp.branchIds.includes(r.id)) {
         grp.branchIds = grp.branchIds.filter(id => id !== r.id);
       } else if (!grp.mainId) {
@@ -3229,8 +3399,7 @@ async function restoreFromHistory(entry) {
   }
 
   collapsedRoutes = new Set();
-  routeMergeGroups = [];
-  activeMergeGroupId = null;
+  pruneRouteMergeGroupsForRoutes(selectedRoutes);
   lastResult = {
     mode: entry.mode,
     routes: selectedRoutes.map(r => ({ ...r })),
@@ -3636,6 +3805,21 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // View toggles, fold/unfold, manual ops input, download
   document.getElementById("toggleDailyAvg").addEventListener("change", renderResultTable);
+  document.getElementById("toggleByDow").addEventListener("change", e => {
+    if (e.target.checked) {
+      const byDateEl = document.getElementById("toggleByDate");
+      if (byDateEl) byDateEl.checked = false;
+    }
+    renderResultTable();
+  });
+  document.getElementById("toggleSplitWeekday").addEventListener("change", renderResultTable);
+  document.getElementById("toggleByDate").addEventListener("change", e => {
+    if (e.target.checked) {
+      const byDowEl = document.getElementById("toggleByDow");
+      if (byDowEl) byDowEl.checked = false;
+    }
+    renderResultTable();
+  });
   document.getElementById("toggleUserType").addEventListener("change", renderResultTable);
   document.getElementById("toggleTimeZone").addEventListener("change", renderResultTable);
   document.getElementById("togglePerVehicle").addEventListener("change", renderResultTable);
@@ -3785,8 +3969,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const totalItems = [...curRes.routeDataMap.values()].reduce((acc, v) => acc + v.rawItems.length, 0);
 
       collapsedRoutes = new Set();
-      routeMergeGroups = [];
-      activeMergeGroupId = null;
+      pruneRouteMergeGroupsForRoutes(routesToQuery);
       lastResult = {
         mode,
         routes: routesToQuery,

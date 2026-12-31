@@ -889,10 +889,11 @@ function extractXmlTag(text, tagName) {
 }
 
 function extractXmlErrorReason(text) {
-  const rrc = extractXmlTag(text, "returnReasonCode") || extractXmlTag(text, "resultCode");
   const authMsg = extractXmlTag(text, "returnAuthMsg");
+  if (authMsg) return authMsg;
+  const rrc = extractXmlTag(text, "returnReasonCode") || extractXmlTag(text, "resultCode");
   const errMsg = extractXmlTag(text, "errMsg") || extractXmlTag(text, "resultMsg");
-  const parts = [rrc ? `코드 ${rrc}` : "", authMsg || errMsg].filter(Boolean);
+  const parts = [rrc ? `코드 ${rrc}` : "", errMsg].filter(Boolean);
   return parts.length ? parts.join(": ") : "XML 오류 응답";
 }
 
@@ -993,11 +994,35 @@ async function fetchPage({
         let detail = "";
         try {
           const errJson = JSON.parse(trimmed);
-          const e = errJson.Error || errJson.error;
-          if (e && (e.code || e.message)) {
-            detail = [e.code ? `코드 ${e.code}` : "", e.message].filter(Boolean).join(": ");
+          const oapiErr = errJson && errJson.OpenAPI_ServiceResponse && errJson.OpenAPI_ServiceResponse.cmmMsgHeader;
+          if (oapiErr && typeof oapiErr === "object") {
+            const authMsg = String(oapiErr.returnAuthMsg ?? "").trim();
+            const errMsg = String(oapiErr.errMsg ?? "").trim();
+            if (authMsg) {
+              throw new Error(authMsg);
+            }
+            if (errMsg) {
+              detail = errMsg;
+            }
           }
-        } catch {}
+          if (!detail) {
+            const e = errJson && (errJson.Error || errJson.error);
+            if (e && (e.code || e.message)) {
+              detail = [e.code ? `코드 ${e.code}` : "", e.message].filter(Boolean).join(": ");
+            }
+          }
+          if (!detail) {
+            const rootErr = errJson && (errJson.Response || errJson.response);
+            const hdrErr = rootErr && rootErr.header;
+            if (hdrErr && (hdrErr.resultCode || hdrErr.resultMsg)) {
+              detail = String(hdrErr.resultMsg || `코드 ${hdrErr.resultCode}`).trim();
+            }
+          }
+        } catch (parseOrOapiErr) {
+          if (parseOrOapiErr instanceof Error && parseOrOapiErr.name !== "SyntaxError") {
+            throw parseOrOapiErr;
+          }
+        }
         throw new Error(detail ? `HTTP ${res.status} (${detail})` : `HTTP ${res.status}`);
       }
 
@@ -1012,11 +1037,12 @@ async function fetchPage({
         const oapi = data.OpenAPI_ServiceResponse && data.OpenAPI_ServiceResponse.cmmMsgHeader;
         if (oapi && typeof oapi === "object") {
           const rrc = String(oapi.returnReasonCode ?? "");
-          const rawMsg = [oapi.returnAuthMsg, oapi.errMsg].filter(Boolean).join(" / ").trim();
-          const omsg = rawMsg.toUpperCase();
+          const authMsg = String(oapi.returnAuthMsg ?? "").trim();
+          const errMsg = String(oapi.errMsg ?? "").trim();
+          const omsg = `${authMsg} ${errMsg}`.toUpperCase();
           if (rrc === "23" || omsg.includes("PER_SECOND_EXCEEDS")) {
             isPerSecRetry = true;
-            throw new Error(`코드 23: ${rawMsg || "PER_SECOND_EXCEEDS_ERROR"}`);
+            throw new Error(authMsg || errMsg || "초당 서비스 요청제한 초과");
           }
           if (rrc === "22" || omsg.includes("LIMITED_NUMBER_OF_SERVICE_REQUESTS")) {
             throw new TrafficExceededError();
@@ -1024,7 +1050,7 @@ async function fetchPage({
           if (rrc === "03" || omsg.includes("NODATA") || omsg.includes("NO_DATA")) {
             return { data: { Response: { body: { totalCount: 0 } } }, errorReason: "" };
           }
-          throw new Error([rrc ? `코드 ${rrc}` : "", rawMsg].filter(Boolean).join(": ") || "OpenAPI 서비스 오류");
+          throw new Error(authMsg || errMsg || (rrc ? `코드 ${rrc}` : "OpenAPI 서비스 오류"));
         }
 
         const errInfo = data.Error || data.error;

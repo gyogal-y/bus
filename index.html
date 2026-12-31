@@ -9,8 +9,10 @@
   <style>
     :root {
       --bg: #ffffff;
-      --sidebar-bg: #f6f7f9;
+      --sidebar-bg: #f4f5f7;
+      --card-bg: #ffffff;
       --border: #dcdfe6;
+      --border-soft: #e6e8ee;
       --text: #1f2328;
       --muted: #656d76;
       --primary: #c0392b;
@@ -23,27 +25,117 @@
       font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
       color: var(--text);
       background: var(--bg);
-      font-size: 14px;
+      font-size: 13.5px;
     }
     .layout {
       display: flex;
       min-height: 100vh;
     }
+
+    /* 사이드바 (상단 스크롤 + 하단 고정 조회 버튼) */
     .sidebar {
-      width: 320px;
+      width: 332px;
       flex-shrink: 0;
       background: var(--sidebar-bg);
       border-right: 1px solid var(--border);
-      padding: 18px 16px 24px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      height: 100vh;
+      position: sticky;
+      top: 0;
     }
     .sidebar.is-busy {
       opacity: 0.6;
       pointer-events: none;
       user-select: none;
     }
+    .sidebar-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .sidebar-footer {
+      flex-shrink: 0;
+      padding: 10px 14px 14px;
+      background: var(--sidebar-bg);
+      border-top: 1px solid var(--border-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .top-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 2px 2px 4px;
+    }
+    .top-links {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .muted-hint {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
+    }
+    .card-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .divider {
+      height: 1px;
+      background: var(--border-soft);
+      margin: 2px 0;
+    }
+
+    /* 3분할 세그먼트 컨트롤 */
+    .segmented {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: #eef0f4;
+      border-radius: 8px;
+      padding: 3px;
+      gap: 3px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 0;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      font-family: inherit;
+    }
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.active {
+      background: #fff;
+      color: var(--primary);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+
     .main {
       flex: 1;
       min-width: 0;
@@ -57,7 +149,7 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 10px 12px;
-      font-size: 13px;
+      font-size: 12.5px;
       line-height: 1.6;
     }
     .traffic-box strong { display: block; margin-bottom: 2px; }
@@ -67,38 +159,68 @@
       border-radius: 4px;
       font-size: 12px;
     }
-    .field { display: flex; flex-direction: column; gap: 6px; }
+    .admin-turbo-box {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .admin-turbo-slider-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .admin-turbo-slider-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--primary);
+      margin: 0;
+    }
+    .admin-turbo-disabled {
+      opacity: 0.55;
+    }
+
+    .field { display: flex; flex-direction: column; gap: 5px; }
     .field-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
     }
     .field-btn-group {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
     }
-    .field-label { font-weight: 500; font-size: 14px; }
+    .field-label { font-weight: 600; font-size: 13px; color: var(--text); }
     .field-link {
-      font-size: 13px;
+      font-size: 12.5px;
       color: #0969da;
       text-decoration: none;
+      font-weight: 600;
     }
     .field-link:hover { text-decoration: underline; }
     input[type="text"], input[type="password"], input[type="number"], input[type="date"], select, textarea {
       width: 100%;
-      padding: 8px 10px;
+      padding: 7px 9px;
       border: 1px solid var(--border);
       border-radius: 6px;
       background: #fff;
-      font-size: 14px;
+      font-size: 13px;
       font-family: inherit;
       color: var(--text);
     }
-    textarea { resize: vertical; min-height: 76px; }
+    input:focus, textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(192, 57, 43, 0.12);
+    }
+    textarea { resize: vertical; min-height: 64px; }
     .pw-wrap { position: relative; }
-    .pw-wrap input { padding-right: 36px; }
+    .pw-wrap input { padding-right: 40px; }
     .pw-toggle {
       position: absolute;
       right: 8px;
@@ -108,37 +230,36 @@
       background: none;
       cursor: pointer;
       color: var(--muted);
-      font-size: 13px;
+      font-size: 12px;
       padding: 2px 4px;
     }
-    .radio-group {
-      display: flex;
-      gap: 14px;
-      align-items: center;
-      padding: 2px 0;
-    }
-    .radio-group label {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      cursor: pointer;
-    }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .spin-input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .spin-unit {
+      font-size: 12.5px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+
     .btn {
-      padding: 7px 12px;
+      padding: 6px 10px;
       border-radius: 6px;
       border: 1px solid var(--border);
       background: #fff;
       color: var(--text);
       cursor: pointer;
-      font-size: 13px;
+      font-size: 12.5px;
       font-family: inherit;
       white-space: nowrap;
     }
     .btn:hover { background: #eef1f5; }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-sm {
-      padding: 5px 8px;
+      padding: 4px 8px;
       font-size: 12px;
     }
     .btn-primary {
@@ -148,44 +269,44 @@
       font-weight: 600;
     }
     .btn-primary:hover { background: var(--primary-hover); }
-    .btn-block { width: 100%; padding: 10px; font-size: 14px; }
+    .btn-block { width: 100%; padding: 10px; font-size: 14px; border-radius: 8px; }
     .btn-has-override {
       border-color: var(--primary);
       color: var(--primary);
       background: var(--accent-bg);
       font-weight: 600;
     }
-    .btn-has-override:hover {
-      background: #fce4e4;
-    }
     .check-label {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 7px;
       cursor: pointer;
       user-select: none;
+      font-size: 13px;
     }
+    .check-label input { width: 15px; height: 15px; accent-color: var(--primary); margin: 0; }
+
+    /* 선택 노선 리스트 */
     .route-list-box {
       display: none;
       flex-direction: column;
       gap: 4px;
-      max-height: 180px;
+      max-height: 150px;
       overflow-y: auto;
-      background: #fff;
-      border: 1px solid var(--border);
+      background: #f9fafb;
+      border: 1px solid var(--border-soft);
       border-radius: 6px;
-      padding: 6px;
+      padding: 5px;
     }
-    .route-list-box.has-items { display: flex; }
     .route-item {
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 6px;
+      padding: 3px 6px;
       border-radius: 4px;
-      background: #f6f8fa;
+      background: #fff;
+      border: 1px solid #eceef2;
       font-size: 12px;
-      line-height: 1.35;
     }
     .route-remove-btn {
       border: none;
@@ -193,33 +314,85 @@
       color: #dc2626;
       font-weight: 700;
       font-size: 14px;
-      line-height: 1;
       cursor: pointer;
-      padding: 0 3px;
+      padding: 0 2px;
+      line-height: 1;
       flex-shrink: 0;
     }
     .route-remove-btn:hover { color: #991b1b; }
     .route-item-text {
+      flex: 1;
+      min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      flex: 1;
-      min-width: 0;
     }
+
     .auto-region-summary {
       display: none;
-      background: #fff;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
       font-size: 12px;
       color: var(--muted);
-      line-height: 1.5;
+      background: #f8f9fb;
+      border-radius: 6px;
+      padding: 6px 8px;
+      line-height: 1.45;
     }
     .auto-region-warn {
-      color: #b91c1c;
-      margin-top: 4px;
+      color: #b45309;
+      margin-top: 3px;
     }
+
+    /* 접이식 고급 설정 */
+    details.adv-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
+    }
+    details.adv-card summary {
+      list-style: none;
+      padding: 10px 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      user-select: none;
+    }
+    details.adv-card summary::-webkit-details-marker { display: none; }
+    details.adv-card summary:hover { background: #fafbfc; }
+    .adv-summary-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .adv-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent-bg);
+      color: var(--primary);
+      display: none;
+    }
+    .adv-badge.visible { display: inline-block; }
+    .adv-chevron {
+      font-size: 11px;
+      color: var(--muted);
+      transition: transform 0.15s ease;
+    }
+    details.adv-card[open] .adv-chevron { transform: rotate(180deg); }
+    .adv-body {
+      padding: 8px 12px 12px;
+      border-top: 1px solid var(--border-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
     .progress-wrap {
       display: none;
       flex-direction: column;
@@ -230,7 +403,7 @@
       width: 100%;
       height: 8px;
       background: #e5e7eb;
-      border-radius: 999px;
+      border-radius: 4px;
       overflow: hidden;
     }
     .progress-fill {
@@ -243,10 +416,11 @@
       display: none;
       padding: 12px 14px;
       border-radius: 8px;
-      background: #fef2f2;
-      border: 1px solid #fecaca;
-      color: #b91c1c;
-      font-weight: 500;
+      background: #fdecea;
+      border: 1px solid #f5c6cb;
+      color: #8b1e1e;
+      font-size: 13.5px;
+      line-height: 1.5;
     }
     .toolbar {
       display: flex;
@@ -270,6 +444,8 @@
       user-select: none;
     }
     .toggle-label input { width: 16px; height: 16px; accent-color: var(--primary); }
+
+    /* 결과 표 (sticky 헤더 상단 서브픽셀 틈 방지: border-collapse: separate) */
     .table-wrap {
       display: none;
       width: fit-content;
@@ -277,24 +453,33 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       overflow: auto;
-      max-height: calc(100vh - 175px);
+      max-height: calc(100vh - 195px);
     }
     table.result-table {
-      border-collapse: collapse;
+      border-collapse: separate;
+      border-spacing: 0;
       width: max-content;
       font-size: 12.5px;
     }
     table.result-table th, table.result-table td {
-      border: 1px solid #e5e7eb;
+      border-right: 1px solid #e5e7eb;
+      border-bottom: 1px solid #e5e7eb;
       padding: 5px 6px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    table.result-table th:last-child, table.result-table td:last-child {
+      border-right: none;
+    }
+    table.result-table tbody tr:last-child td {
+      border-bottom: none;
+    }
     table.result-table thead th {
       position: sticky;
       top: 0;
       background: #f3f4f6;
+      box-shadow: 0 -2px 0 #f3f4f6;
       text-align: center;
       font-weight: 600;
       font-size: 12px;
@@ -311,12 +496,12 @@
     table.result-table tr.route-total-row { cursor: pointer; }
     table.result-table tr.route-total-row:hover td { background: #eef2f7; }
     table.result-table tr.metric-row td { background: #fffbeb; font-weight: 500; }
+    table.result-table tr.branch-only-row td { background: #fafafa; }
     table.result-table tr.hidden-row { display: none; }
     table.result-table td.ops-input-cell {
       padding: 2px 4px;
-      overflow: hidden;
     }
-    input.ops-cell-input {
+    table.result-table input.ops-cell-input {
       width: 100%;
       min-width: 0;
       padding: 2px 4px;
@@ -324,37 +509,38 @@
       border-radius: 4px;
       background: #fff;
       font-size: 12px;
-      line-height: 1.35;
       font-family: inherit;
-      text-align: right;
       font-variant-numeric: tabular-nums;
+      text-align: right;
       color: var(--text);
       -moz-appearance: textfield;
+      appearance: textfield;
     }
-    input.ops-cell-input::-webkit-outer-spin-button,
-    input.ops-cell-input::-webkit-inner-spin-button {
+    table.result-table input.ops-cell-input::-webkit-outer-spin-button,
+    table.result-table input.ops-cell-input::-webkit-inner-spin-button {
       -webkit-appearance: none;
       margin: 0;
     }
-    input.ops-cell-input:focus {
+    table.result-table input.ops-cell-input:focus {
       outline: none;
       border-color: var(--primary);
-      box-shadow: 0 0 0 2px rgba(192, 57, 43, 0.15);
+      background: #fff;
+      box-shadow: none;
     }
-    table.result-table.measuring-widths input.ops-cell-input {
-      width: 36px;
-    }
+    table.result-table.measuring-widths tr.hidden-row { display: table-row; }
     .fold-icon {
       display: inline-block;
       width: 14px;
-      margin-right: 4px;
-      font-size: 11px;
+      font-size: 10px;
       color: var(--muted);
+      margin-right: 4px;
+      user-select: none;
     }
     .diff-pos { color: #00a651; }
     .diff-neg { color: #dc2626; }
     .diff-muted { color: var(--muted); }
 
+    /* Modal */
     .modal-backdrop {
       display: none;
       position: fixed;
@@ -363,44 +549,27 @@
       z-index: 100;
       align-items: flex-start;
       justify-content: center;
-      padding: 6vh 20px 20px;
+      padding: 4vh 16px;
     }
     .modal-backdrop.open { display: flex; }
-    #regionModal { z-index: 110; }
     .modal {
       background: #fff;
       border-radius: 10px;
       width: min(920px, 100%);
-      max-height: 85vh;
+      max-height: 88vh;
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.2);
     }
     .modal-header {
       padding: 14px 18px;
       border-bottom: 1px solid var(--border);
       display: flex;
-      justify-content: space-between;
       align-items: center;
+      justify-content: space-between;
       font-weight: 600;
       font-size: 15px;
-      flex-shrink: 0;
-    }
-    .modal-pinned {
-      padding: 12px 18px;
-      border-bottom: 1px solid var(--border);
-      background: #fff;
-      flex-shrink: 0;
-    }
-    .modal-body {
-      flex: 1;
-      min-height: 0;
-      padding: 16px 18px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
     }
     .modal-close {
       border: none;
@@ -408,55 +577,66 @@
       font-size: 20px;
       cursor: pointer;
       color: var(--muted);
+      line-height: 1;
+    }
+    .modal-pinned {
+      padding: 10px 18px;
+      border-bottom: 1px solid var(--border);
+      background: #fafbfc;
+      flex-shrink: 0;
+    }
+    .modal-body {
+      padding: 14px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
     }
     .code-preview {
       flex: 1;
-      background: #f6f8fa;
+      min-height: 36px;
+      padding: 7px 10px;
+      background: #fff;
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 8px 10px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 13px;
-      min-height: 36px;
       word-break: break-all;
     }
-    .tabs {
-      display: flex;
-      gap: 6px;
-      border-bottom: 1px solid var(--border);
-    }
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); }
     .tab-btn {
       padding: 8px 14px;
       border: none;
       background: none;
       cursor: pointer;
-      font-size: 14px;
+      font-size: 13.5px;
       color: var(--muted);
       border-bottom: 2px solid transparent;
+      font-family: inherit;
     }
-    .tab-btn.active {
-      color: var(--primary);
-      border-bottom-color: var(--primary);
-      font-weight: 600;
-    }
+    .tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
     details.sido-group {
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 6px 10px;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
+      overflow: hidden;
     }
     details.sido-group summary {
+      padding: 9px 12px;
+      background: #f6f8fa;
       cursor: pointer;
       font-weight: 600;
-      padding: 4px 0;
+      user-select: none;
     }
     .region-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 6px;
-      margin-top: 8px;
+      padding: 10px;
     }
-    .region-grid.search-grid { grid-template-columns: repeat(3, 1fr); }
+    .region-grid.search-grid {
+      grid-template-columns: repeat(3, 1fr);
+      padding: 0;
+    }
     .region-btn {
       padding: 6px 8px;
       border: 1px solid var(--border);
@@ -479,7 +659,8 @@
       max-height: 440px;
     }
     table.route-table {
-      border-collapse: collapse;
+      border-collapse: separate;
+      border-spacing: 0;
       width: 100%;
       font-size: 13px;
     }
@@ -493,7 +674,9 @@
       position: sticky;
       top: 0;
       background: #f3f4f6;
+      box-shadow: 0 -2px 0 #f3f4f6;
       font-weight: 600;
+      z-index: 2;
     }
     table.route-table tbody tr { cursor: pointer; }
     table.route-table tbody tr:hover { background: var(--accent-bg); }
@@ -521,6 +704,8 @@
       border-radius: 50%;
       background: var(--primary);
     }
+
+    /* 조회 기록 모달 */
     .history-list {
       display: flex;
       flex-direction: column;
@@ -636,9 +821,123 @@
       font-size: 12px !important;
     }
 
+    /* 노선 합치기 모달 */
+    .merge-groups-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .merge-group-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #fff;
+      font-size: 12.5px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .merge-group-tab.active {
+      border-color: var(--primary);
+      background: var(--accent-bg);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .merge-group-del {
+      border: none;
+      background: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1;
+      padding: 0 2px;
+    }
+    .merge-group-del:hover { color: #dc2626; }
+    .merge-route-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .merge-route-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      font-size: 13px;
+      width: 100%;
+    }
+    .merge-route-row:hover { background: #f8f9fb; }
+    .merge-route-row.is-main {
+      border-color: var(--primary);
+      background: var(--accent-bg);
+    }
+    .merge-route-row.is-branch {
+      border-color: #d97706;
+      background: #fffbeb;
+    }
+    .merge-route-row.is-other-group {
+      opacity: 0.55;
+      cursor: not-allowed;
+      background: #f9fafb;
+    }
+    .merge-dot-wrap {
+      width: 22px;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .merge-dot-empty {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 2px solid #cbd5e1;
+      background: #fff;
+    }
+    .merge-dot-main {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--primary);
+      box-shadow: 0 0 0 2px rgba(192, 57, 43, 0.22);
+    }
+    .merge-dot-branch {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #d97706;
+    }
+    .merge-route-info {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .merge-role-tag {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .merge-role-tag.main { background: var(--primary); color: #fff; }
+    .merge-role-tag.branch { background: #fef3c7; color: #b45309; }
+    .merge-role-tag.other { background: #e5e7eb; color: #4b5563; }
+
     @media (max-width: 860px) {
       .layout { flex-direction: column; }
-      .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
+      .sidebar { width: 100%; height: auto; position: static; border-right: none; border-bottom: 1px solid var(--border); }
       .region-grid { grid-template-columns: repeat(2, 1fr); }
       .region-grid.search-grid { grid-template-columns: repeat(2, 1fr); }
     }
@@ -647,124 +946,158 @@
 <body>
   <div class="layout">
     <aside class="sidebar">
-      <div>
-        <a class="field-link" href="https://gall.dcinside.com/mgallery/board/view/?id=transit&no=975986" target="_blank" rel="noopener noreferrer" style="font-size: 13px; font-weight: 600;">이용 방법 및 문의</a> <span style="font-size: 12px; color: var(--muted);">(클릭)</span>
-      </div>
-
-      <div class="field">
-        <label class="check-label">
-          <input type="checkbox" id="useOwnKey" />
-          <span>내 API키 사용하기</span>
-        </label>
-        <div class="traffic-box" id="trafficBox" style="display: none;">
-          <strong>오늘 사용한 트래픽</strong>
-          일별 <code>0/1000</code> · 월별 <code>0/1000</code> · 연도별 <code>0/1000</code>
-        </div>
-        <div id="ownKeyWrap" class="field" style="display: none;">
-          <div class="field-row">
-            <span class="field-label">API 키</span>
-            <a class="field-link" href="https://www.data.go.kr/data/15142057/openapi.do" target="_blank" rel="noopener noreferrer">API키 발급</a>
+      <div class="sidebar-scroll" id="sidebarScroll">
+        <div class="top-bar">
+          <div class="top-links">
+            <span>
+              <a class="field-link" href="https://gall.dcinside.com/mgallery/board/view/?id=transit&no=975986" target="_blank" rel="noopener noreferrer">이용 방법 및 문의</a>
+              <span class="muted-hint">(클릭)</span>
+            </span>
           </div>
-          <div class="pw-wrap">
-            <input type="password" id="apiKeyInput" autocomplete="off" spellcheck="false" />
-            <button type="button" class="pw-toggle" id="pwToggleBtn">표시</button>
+
+          <label class="check-label">
+            <input type="checkbox" id="useOwnKey" />
+            <span>내 API키 사용하기</span>
+          </label>
+          <div class="traffic-box" id="trafficBox" style="display: none;">
+            <strong>오늘 사용한 트래픽</strong>
+            일별 <code>0/1000</code> · 월별 <code>0/1000</code> · 연도별 <code>0/1000</code>
           </div>
-        </div>
-      </div>
-
-      <div class="field">
-        <span class="field-label">조회 유형</span>
-        <div class="radio-group">
-          <label><input type="radio" name="mode" value="daily" checked /> 일별</label>
-          <label><input type="radio" name="mode" value="monthly" /> 월별</label>
-          <label><input type="radio" name="mode" value="annual" /> 연도별</label>
-        </div>
-      </div>
-
-      <div class="field">
-        <div class="field-row">
-          <span class="field-label">노선 코드 <span id="routeCountBadge" style="font-size: 12px; color: var(--muted);">(0/20)</span></span>
-          <button type="button" class="btn" id="openRouteBtn" disabled>노선코드 조회</button>
-        </div>
-        <input type="text" id="routeIdInput" placeholder="노선코드 직접 입력 (Enter로 추가)" autocomplete="off" />
-        <div class="route-list-box" id="routeListBox"></div>
-      </div>
-
-      <div class="field">
-        <div class="field-row">
-          <span class="field-label">지역 코드</span>
-          <div class="field-btn-group">
-            <button type="button" class="btn btn-sm" id="openRouteRegionBtn">노선별 조정</button>
-            <button type="button" class="btn btn-sm" id="openRegionBtn">지역코드 목록</button>
+          <div id="ownKeyWrap" class="field" style="display: none;">
+            <div class="field-row">
+              <span class="field-label">API 키</span>
+              <a class="field-link" href="https://www.data.go.kr/data/15142057/openapi.do" target="_blank" rel="noopener noreferrer">API키 발급</a>
+            </div>
+            <div class="pw-wrap">
+              <input type="password" id="apiKeyInput" autocomplete="off" spellcheck="false" />
+              <button type="button" class="pw-toggle" id="pwToggleBtn">표시</button>
+            </div>
           </div>
         </div>
-        <label class="check-label">
-          <input type="checkbox" id="autoAssignRegion" checked />
-          <span>시군구 자동 배정</span>
-        </label>
-        <div class="auto-region-summary" id="autoRegionSummary"></div>
-        <textarea id="sggInput"></textarea>
-      </div>
 
-      <div id="annualOptions" class="field" style="display: none;">
-        <div class="field">
-          <span class="field-label">연도</span>
-          <input type="number" id="annualYear" min="2024" max="2030" value="2025" />
-        </div>
-        <div class="field">
-          <span class="field-label">기준 일수</span>
-          <input type="number" id="annualDays" min="1" max="366" value="365" />
-        </div>
-      </div>
+        <section class="card">
+          <div class="card-title">조회 대상</div>
 
-      <div id="monthlyOptions" class="field" style="display: none;">
-        <div class="grid-2">
+          <div class="segmented" role="tablist" aria-label="조회 유형">
+            <button type="button" class="seg-btn active" data-mode="daily">일별</button>
+            <button type="button" class="seg-btn" data-mode="monthly">월별</button>
+            <button type="button" class="seg-btn" data-mode="annual">연도별</button>
+          </div>
+
           <div class="field">
+            <div class="field-row">
+              <span class="field-label">노선 코드 <span class="muted-hint" id="routeCountBadge">(0/30)</span></span>
+              <button type="button" class="btn btn-sm" id="openRouteBtn" disabled>노선코드 조회</button>
+            </div>
+            <input type="text" id="routeIdInput" placeholder="노선코드 직접 입력 (Enter로 추가)" autocomplete="off" />
+            <div class="route-list-box" id="routeListBox"></div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="field">
+            <div class="field-row">
+              <span class="field-label">지역 코드</span>
+              <div class="field-btn-group">
+                <button type="button" class="btn btn-sm" id="openRouteRegionBtn">노선별 조정</button>
+                <button type="button" class="btn btn-sm" id="openRegionBtn" style="display: none;">지역코드 목록</button>
+              </div>
+            </div>
+            <label class="check-label">
+              <input type="checkbox" id="autoAssignRegion" checked />
+              <span>지역 코드 자동 배정</span>
+            </label>
+            <div class="auto-region-summary" id="autoRegionSummary"></div>
+            <textarea id="sggInput" style="display: none;" placeholder="시군구 코드 입력 (공백/쉼표 구분)"></textarea>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-title">조회 기간</div>
+
+          <div id="dailyOptions" class="grid-2">
+            <div class="field">
+              <span class="field-label">시작일</span>
+              <input type="date" id="startDate" />
+            </div>
+            <div class="field">
+              <span class="field-label">종료일</span>
+              <input type="date" id="endDate" />
+            </div>
+          </div>
+
+          <div id="monthlyOptions" class="grid-2" style="display: none;">
+            <div class="field">
+              <span class="field-label">연도</span>
+              <div class="spin-input-wrap">
+                <input type="number" id="monthlyYear" min="2024" max="2030" value="2026" />
+                <span class="spin-unit">년</span>
+              </div>
+            </div>
+            <div class="field">
+              <span class="field-label">월</span>
+              <div class="spin-input-wrap">
+                <input type="number" id="monthlyMonth" min="0" max="13" value="12" />
+                <span class="spin-unit">월</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="annualOptions" class="field" style="display: none;">
             <span class="field-label">연도</span>
-            <input type="number" id="monthlyYear" min="2024" max="2030" value="2026" />
+            <div class="spin-input-wrap">
+              <input type="number" id="annualYear" min="2024" max="2030" value="2025" />
+              <span class="spin-unit">년</span>
+            </div>
           </div>
-          <div class="field">
-            <span class="field-label">월</span>
-            <select id="monthlyMonth"></select>
+
+          <label class="check-label">
+            <input type="checkbox" id="compareYoY" />
+            <span>전년 동기간 비교</span>
+          </label>
+        </section>
+
+        <details class="adv-card" id="advDetails">
+          <summary>
+            <span class="adv-summary-left">
+              <span>고급 설정</span>
+              <span class="adv-badge" id="advBadge">0개 활성</span>
+            </span>
+            <span class="adv-chevron">▼</span>
+          </summary>
+          <div class="adv-body">
+            <div id="advDailyGroup" class="field" style="gap: 8px;">
+              <label class="check-label">
+                <input type="checkbox" id="includeNoData" />
+                <span>데이터 없는 날짜 포함</span>
+              </label>
+              <div class="field">
+                <span class="field-label">공휴일 추가</span>
+                <input type="text" id="extraHolidays" placeholder="예시: 20261101" autocomplete="off" />
+              </div>
+            </div>
+
+            <div id="advDaysGroup" class="field" style="display: none;">
+              <span class="field-label">기준 일수</span>
+              <input type="number" id="divisorDays" min="1" max="366" value="31" />
+            </div>
+
+            <div class="divider"></div>
+
+            <label class="check-label">
+              <input type="checkbox" id="missingDataSearch" />
+              <span>누락 데이터 탐색</span>
+            </label>
           </div>
-        </div>
-        <div class="field">
-          <span class="field-label">기준 일수</span>
-          <input type="number" id="monthlyDays" min="1" max="31" value="31" />
-        </div>
+        </details>
       </div>
 
-      <div id="dailyOptions" class="field">
-        <div class="grid-2">
-          <div class="field">
-            <span class="field-label">시작일</span>
-            <input type="date" id="startDate" />
-          </div>
-          <div class="field">
-            <span class="field-label">종료일</span>
-            <input type="date" id="endDate" />
-          </div>
+      <div class="sidebar-footer">
+        <div id="turnstileWrap" style="display: none;">
+          <div id="turnstileWidget"></div>
         </div>
-        <label class="check-label">
-          <input type="checkbox" id="includeNoData" />
-          <span>데이터 없는 날짜 포함</span>
-        </label>
-        <div class="field">
-          <span class="field-label">공휴일 추가</span>
-          <input type="text" id="extraHolidays" />
-        </div>
+        <button type="button" class="btn btn-primary btn-block" id="runBtn">조회</button>
       </div>
-
-      <label class="check-label">
-        <input type="checkbox" id="compareYoY" />
-        <span>전년 동기간 비교</span>
-      </label>
-
-      <div id="turnstileWrap" style="display: none;">
-        <div id="turnstileWidget"></div>
-      </div>
-
-      <button type="button" class="btn btn-primary btn-block" id="runBtn">조회</button>
     </aside>
 
     <main class="main">
@@ -812,6 +1145,11 @@
             <span>원본 데이터 포함</span>
           </label>
         </div>
+        <div class="toolbar-row toolbar-actions" id="tableControlRow" style="display: none;">
+          <button type="button" class="btn" id="mergeRoutesBtn" disabled>노선 합치기</button>
+          <button type="button" class="btn" id="expandAllBtn">전체 펼치기</button>
+          <button type="button" class="btn" id="collapseAllBtn">전체 접기</button>
+        </div>
       </div>
 
       <div class="table-wrap" id="tableWrap">
@@ -823,14 +1161,13 @@
   <div class="modal-backdrop" id="routeModal">
     <div class="modal">
       <div class="modal-header">
-        <span>노선코드 조회 <span id="routeModalCount" style="font-size: 13px; color: var(--muted); font-weight: 400;">(0/20)</span></span>
+        <span>노선코드 조회 <span id="routeModalCount" style="font-size: 13px; color: var(--muted); font-weight: 400;">(0/30)</span></span>
         <button type="button" class="modal-close" data-close="routeModal">&times;</button>
       </div>
       <div class="modal-pinned">
         <div class="field-row">
           <div class="code-preview" id="routePreview"></div>
           <button type="button" class="btn" id="routeClearBtn">초기화</button>
-          <button type="button" class="btn btn-primary" id="routeApplyBtn">적용</button>
         </div>
       </div>
       <div class="modal-body">
@@ -869,10 +1206,7 @@
           <div style="font-size: 12px; color: var(--muted);">
             기본 지역코드를 클릭해 노선별로 제외하거나, 추가 지역코드를 지정할 수 있습니다.
           </div>
-          <div class="field-btn-group">
-            <button type="button" class="btn" id="routeRegionResetAllBtn">전체 초기화</button>
-            <button type="button" class="btn btn-primary" id="routeRegionApplyBtn">적용</button>
-          </div>
+          <button type="button" class="btn" id="routeRegionResetAllBtn">전체 초기화</button>
         </div>
       </div>
       <div class="modal-body">
@@ -891,7 +1225,6 @@
         <div class="field-row">
           <div class="code-preview" id="regionPreview"></div>
           <button type="button" class="btn" id="regionClearBtn">초기화</button>
-          <button type="button" class="btn btn-primary" id="regionApplyBtn">적용</button>
         </div>
       </div>
       <div class="modal-body">
@@ -908,6 +1241,27 @@
           <div id="regionTabCurr" style="margin-top: 10px;"></div>
           <div id="regionTabPast" style="margin-top: 10px; display: none;"></div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="mergeRoutesModal">
+    <div class="modal" style="width: min(620px, 100%);">
+      <div class="modal-header">
+        <span>노선 합치기</span>
+        <button type="button" class="modal-close" data-close="mergeRoutesModal">&times;</button>
+      </div>
+      <div class="modal-pinned">
+        <div class="field-row" style="align-items: flex-start;">
+          <div class="merge-groups-bar" id="mergeGroupsBar"></div>
+          <div class="field-btn-group">
+            <button type="button" class="btn btn-sm" id="mergeNewGroupBtn">+ 새 그룹</button>
+            <button type="button" class="btn btn-sm" id="mergeResetBtn">초기화</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="merge-route-list" id="mergeRouteList"></div>
       </div>
     </div>
   </div>

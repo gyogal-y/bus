@@ -690,7 +690,13 @@ async function fetchGzipCsv(url) {
   if (!res.ok) throw new Error(`Failed to load ${url}`);
   const ds = new DecompressionStream("gzip");
   const decompressed = res.body.pipeThrough(ds);
-  const text = await new Response(decompressed).text();
+  const buf = await new Response(decompressed).arrayBuffer();
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    text = new TextDecoder("euc-kr").decode(buf);
+  }
   const rows = parseCsv(text);
   if (rows.length < 2) return [];
   const headers = rows[0].map(h => h.replace(/^\uFEFF/, "").trim());
@@ -1278,15 +1284,15 @@ function formatYmdWithDow(ymd) {
   return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}(${dow})`;
 }
 
-function shiftYmdMinusOneYear(ymd) {
+function shiftYmdByDays(ymd, deltaDays) {
   const s = String(ymd || "").trim();
   if (!/^\d{8}$/.test(s)) return s;
-  const y = Number(s.slice(0, 4)) - 1;
-  const m = Number(s.slice(4, 6));
-  let d = Number(s.slice(6, 8));
-  const maxD = new Date(y, m, 0).getDate();
-  if (d > maxD) d = maxD;
-  return `${String(y).padStart(4, "0")}${String(m).padStart(2, "0")}${String(d).padStart(2, "0")}`;
+  const dt = new Date(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8)));
+  dt.setDate(dt.getDate() + deltaDays);
+  const y = String(dt.getFullYear()).padStart(4, "0");
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const d = String(dt.getDate()).padStart(2, "0");
+  return `${y}${m}${d}`;
 }
 
 function applyDailyDayTypes(rawItems, dates, validDateSet, includeNoData, extraHolidays) {
@@ -2152,7 +2158,7 @@ function buildMultiRouteViewData(
 
         let prevAgg = null;
         if (compareYoY && prevRouteMap) {
-          const prevYmd = shiftYmdMinusOneYear(ymd);
+          const prevYmd = shiftYmdByDays(ymd, -364);
           const prevDateMap = buildSingleDateRouteMap(entity, prevRouteMap, prevYmd);
           prevAgg = aggregateMergedEntity(entity, prevDateMap, "daily_single", false, useUserType, false, "date");
         }

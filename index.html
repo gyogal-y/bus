@@ -45,7 +45,8 @@
       position: sticky;
       top: 0;
     }
-    .sidebar.is-busy {
+    .sidebar-scroll.is-busy > *,
+    #turnstileWrap.is-busy {
       opacity: 0.6;
       pointer-events: none;
       user-select: none;
@@ -298,6 +299,13 @@
       font-weight: 600;
     }
     .btn-primary:hover { background: var(--primary-hover); }
+    .btn-stop {
+      background: #475569;
+      border-color: #475569;
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-stop:hover { background: #334155; }
     .btn-block { width: 100%; padding: 10px; font-size: 14px; border-radius: 8px; }
     .btn-has-override {
       border-color: var(--primary);
@@ -1030,7 +1038,10 @@
           <div class="field">
             <div class="field-row">
               <span class="field-label">노선 코드 <span class="muted-hint" id="routeCountBadge">(0/30)</span></span>
-              <button type="button" class="btn btn-sm" id="openRouteBtn" disabled>노선코드 조회</button>
+              <div class="field-btn-group">
+                <button type="button" class="btn btn-sm" id="clearRoutesBtn">초기화</button>
+                <button type="button" class="btn btn-sm" id="openRouteBtn" disabled>노선코드 조회</button>
+              </div>
             </div>
             <input type="text" id="routeIdInput" placeholder="노선코드 직접 입력 (Enter로 추가)" autocomplete="off" />
             <div class="route-list-box" id="routeListBox"></div>

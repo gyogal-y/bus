@@ -546,8 +546,10 @@
       padding: 2px 4px;
     }
     table.result-table input.ops-cell-input {
+      display: block;
       width: 100%;
       min-width: 0;
+      box-sizing: border-box;
       padding: 2px 4px;
       border: 1px solid #d1d5db;
       border-radius: 4px;
@@ -572,6 +574,7 @@
       box-shadow: none;
     }
     table.result-table.measuring-widths tr.hidden-row { display: table-row; }
+    table.result-table.measuring-widths input.ops-cell-input { display: none; }
     .fold-icon {
       display: inline-block;
       width: 14px;

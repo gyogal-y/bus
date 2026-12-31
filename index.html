@@ -29,7 +29,8 @@
     }
     .layout {
       display: flex;
-      min-height: 100vh;
+      height: 100vh;
+      overflow: hidden;
     }
 
     /* 사이드바 (상단 스크롤 + 하단 고정 조회 버튼) */
@@ -159,10 +160,18 @@
     .main {
       flex: 1;
       min-width: 0;
+      min-height: 0;
+      height: 100vh;
+      overflow: hidden;
       padding: 20px 24px;
       display: flex;
       flex-direction: column;
       gap: 14px;
+    }
+    .main > .progress-wrap,
+    .main > .error-box,
+    .main > .toolbar {
+      flex-shrink: 0;
     }
     .traffic-box {
       background: #fff;
@@ -474,12 +483,13 @@
     /* 결과 표 (sticky 헤더 상단 서브픽셀 틈 방지: border-collapse: separate) */
     .table-wrap {
       display: none;
+      flex: 0 1 auto;
+      min-height: 0;
       width: fit-content;
       max-width: 100%;
       border: 1px solid var(--border);
       border-radius: 8px;
       overflow: auto;
-      max-height: calc(100vh - 195px);
     }
     table.result-table {
       border-collapse: separate;
@@ -967,8 +977,10 @@
     .merge-role-tag.other { background: #e5e7eb; color: #4b5563; }
 
     @media (max-width: 860px) {
-      .layout { flex-direction: column; }
+      .layout { flex-direction: column; height: auto; overflow: visible; }
       .sidebar { width: 100%; height: auto; position: static; border-right: none; border-bottom: 1px solid var(--border); }
+      .main { height: auto; overflow: visible; }
+      .table-wrap { max-height: 70vh; }
       .region-grid { grid-template-columns: repeat(2, 1fr); }
       .region-grid.search-grid { grid-template-columns: repeat(2, 1fr); }
     }

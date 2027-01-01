@@ -76,10 +76,14 @@ let proxySessionToken = "";
 let proxySessionExpiresAt = 0;
 let turnstileWidgetId = null;
 let turnstileToken = "";
+const TURBO_CONCURRENCY = 2;
 let adminAuthenticated = false;
 let turboEnabled = false;
-let turboWorkers = 5;
 let lastTurboSlotTime = 0;
+let turboCooldownUntil = 0;
+let turboGapMs = 150;
+let turboInFlight = 0;
+const turboWaitQueue = [];
 
 // --- Utilities ---
 function normalizeServiceKey(key) {
@@ -879,10 +883,59 @@ function isTurboActive() {
   return key.trim().length > 0;
 }
 
-async function acquireTurboSlot(minGapMs = 150, signal = null) {
+function resetTurboPacing() {
+  lastTurboSlotTime = 0;
+  turboCooldownUntil = 0;
+  turboGapMs = 150;
+}
+
+function notifyTurboBackoff(isHeavy = false) {
+  const now = Date.now();
+  const coolMs = isHeavy ? 2000 : 1200;
+  turboCooldownUntil = Math.max(turboCooldownUntil, now + coolMs);
+  turboGapMs = Math.min(600, turboGapMs + 100);
+}
+
+function notifyTurboSuccess() {
+  turboGapMs = Math.max(150, turboGapMs - 20);
+}
+
+async function acquireTurboPermit(signal = null) {
+  if (signal && signal.aborted) throw new QueryAbortedError();
+  if (turboInFlight < TURBO_CONCURRENCY) {
+    turboInFlight++;
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const entry = { resolve, reject, onAbort: null };
+    if (signal) {
+      entry.onAbort = () => {
+        const idx = turboWaitQueue.indexOf(entry);
+        if (idx >= 0) turboWaitQueue.splice(idx, 1);
+        reject(new QueryAbortedError());
+      };
+      signal.addEventListener("abort", entry.onAbort, { once: true });
+    }
+    turboWaitQueue.push(entry);
+  });
+  turboInFlight++;
+}
+
+function releaseTurboPermit() {
+  turboInFlight = Math.max(0, turboInFlight - 1);
+  while (turboWaitQueue.length > 0 && turboInFlight < TURBO_CONCURRENCY) {
+    const next = turboWaitQueue.shift();
+    if (next) {
+      next.resolve();
+      break;
+    }
+  }
+}
+
+async function acquireTurboSlot(signal = null) {
   if (signal && signal.aborted) throw new QueryAbortedError();
   const now = Date.now();
-  const next = Math.max(now, lastTurboSlotTime + minGapMs);
+  const next = Math.max(now, turboCooldownUntil, lastTurboSlotTime + turboGapMs);
   lastTurboSlotTime = next;
   const wait = next - now;
   if (wait > 0) await sleep(wait, signal);
@@ -946,7 +999,7 @@ async function fetchPage({
   mode, maxRetries = 3, timeoutMs = 45000, turbo = false, signal = null,
 }) {
   const useOwn = isUsingOwnKey();
-  const effectiveRetries = turbo ? Math.max(maxRetries, 5) : maxRetries;
+  const effectiveRetries = turbo ? Math.max(maxRetries, 4) : maxRetries;
   const baseParams = {
     pageNo: String(pageNo),
     numOfRows: String(NUM_OF_ROWS),
@@ -969,19 +1022,24 @@ async function fetchPage({
 
   for (let attempt = 1; attempt <= effectiveRetries; attempt++) {
     if (signal && signal.aborted) throw new QueryAbortedError();
-    if (turbo && useOwn) {
-      await acquireTurboSlot(150, signal);
-    }
-    if (signal && signal.aborted) throw new QueryAbortedError();
-    if (useOwn) {
-      incrementOwnTraffic(serviceKey, mode);
-    }
+    let hasPermit = false;
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
-    if (signal) signal.addEventListener("abort", onExternalAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timer = null;
     let isPerSecRetry = false;
+    let isBackendOverload = false;
     try {
+      if (turbo && useOwn) {
+        await acquireTurboPermit(signal);
+        hasPermit = true;
+        await acquireTurboSlot(signal);
+      }
+      if (signal && signal.aborted) throw new QueryAbortedError();
+      if (useOwn) {
+        incrementOwnTraffic(serviceKey, mode);
+      }
+      if (signal) signal.addEventListener("abort", onExternalAbort, { once: true });
+      timer = setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(fullUrl, {
         signal: controller.signal,
         cache: "no-store",
@@ -1031,6 +1089,10 @@ async function fetchPage({
           if (oapiErr && typeof oapiErr === "object") {
             const authMsg = String(oapiErr.returnAuthMsg ?? "").trim();
             const errMsg = String(oapiErr.errMsg ?? "").trim();
+            const rrc = String(oapiErr.returnReasonCode ?? "");
+            if (rrc === "04" || errMsg.toUpperCase().includes("HTTP_ERROR")) {
+              isBackendOverload = true;
+            }
             if (authMsg) {
               throw new Error(authMsg);
             }
@@ -1077,6 +1139,10 @@ async function fetchPage({
             isPerSecRetry = true;
             throw new Error(authMsg || errMsg || "초당 서비스 요청제한 초과");
           }
+          if (rrc === "04" || omsg.includes("HTTP_ERROR")) {
+            isBackendOverload = true;
+            throw new Error(authMsg || errMsg || "HTTP 에러");
+          }
           if (rrc === "22" || omsg.includes("LIMITED_NUMBER_OF_SERVICE_REQUESTS")) {
             throw new TrafficExceededError();
           }
@@ -1118,6 +1184,7 @@ async function fetchPage({
             throw new TrafficExceededError();
           }
           if (root.body && typeof root.body === "object") {
+            if (turbo && useOwn) notifyTurboSuccess();
             return { data: { Response: { body: root.body } }, errorReason: "" };
           }
           if (rc === "00" || rc === "03" || rc === "50" || rm.includes("NODATA") || rm.includes("NO_DATA")) {
@@ -1130,8 +1197,12 @@ async function fetchPage({
       }
       throw new Error("예상치 못한 응답 형식");
     } catch (err) {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (signal) signal.removeEventListener("abort", onExternalAbort);
+      if (hasPermit) {
+        releaseTurboPermit();
+        hasPermit = false;
+      }
       if (signal && signal.aborted) throw new QueryAbortedError();
       if (
         err instanceof QueryAbortedError ||
@@ -1141,6 +1212,7 @@ async function fetchPage({
       ) throw err;
 
       if (err && err.name === "AbortError") {
+        isBackendOverload = true;
         lastReason = "요청 시간 초과";
       } else if (err && err.message) {
         lastReason = err.message === "Failed to fetch" ? "네트워크 연결 오류" : err.message;
@@ -1148,13 +1220,24 @@ async function fetchPage({
         lastReason = "알 수 없는 오류";
       }
 
+      if (turbo && useOwn && (isPerSecRetry || isBackendOverload)) {
+        notifyTurboBackoff(isBackendOverload);
+      }
+
       if (attempt < effectiveRetries) {
-        const delayMs = isPerSecRetry
-          ? (800 * attempt + Math.floor(Math.random() * 400))
-          : (2000 * attempt);
+        const delayMs = isBackendOverload
+          ? (1500 * attempt + Math.floor(Math.random() * 500))
+          : (isPerSecRetry ? (800 * attempt + Math.floor(Math.random() * 400)) : (1500 * attempt));
         await sleep(delayMs, signal);
       } else {
         return { data: null, errorReason: lastReason };
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onExternalAbort);
+      if (hasPermit) {
+        releaseTurboPermit();
+        hasPermit = false;
       }
     }
   }
@@ -1162,14 +1245,34 @@ async function fetchPage({
 }
 
 // 원자 단위 조회 (mode + rteId + sggCd + dateVal) — 캐시 적중 시 API 미호출, 성공 건 즉시 캐시 저장
-async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheOnly = false, turbo = false, signal = null }) {
+async function fetchAtomicUnit({
+  mode, serviceKey, rteId, sggCd, dateVal, cacheOnly = false, turbo = false, signal = null, onProgress = null,
+}) {
   if (signal && signal.aborted) throw new QueryAbortedError();
+  let reported = 0;
+  const report = delta => {
+    const actual = Math.min(delta, Math.max(0, 1 - reported));
+    if (actual > 0) {
+      reported += actual;
+      if (onProgress) onProgress(actual);
+    }
+  };
+  const finishReport = () => {
+    const rem = 1 - reported;
+    if (rem > 1e-9) {
+      reported = 1;
+      if (onProgress) onProgress(rem);
+    }
+  };
+
   const cacheUrl = buildAtomicCacheUrl(mode, rteId, sggCd, dateVal);
   const cached = await readAtomicCache(cacheUrl);
   if (cached) {
+    finishReport();
     return { items: cached.items, failed: false, fromCache: true, errorReason: "" };
   }
   if (cacheOnly) {
+    finishReport();
     return { items: [], failed: true, fromCache: false, errorReason: "" };
   }
 
@@ -1186,6 +1289,7 @@ async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheO
   });
 
   if (!firstRes || !firstRes.data) {
+    finishReport();
     return { items: [], failed: true, fromCache: false, errorReason: (firstRes && firstRes.errorReason) || "응답 실패" };
   }
 
@@ -1197,22 +1301,44 @@ async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheO
   let lastErrorReason = "";
 
   if (totalCount > 0) {
-    const allPages = [extractItems(body)];
-    const totalPages = Math.ceil(totalCount / numOfRows);
-    for (let p = 2; p <= totalPages; p++) {
-      if (signal && signal.aborted) throw new QueryAbortedError();
-      const pageRes = await fetchPage({
-        url, serviceKey, dateParamName, dateValue: dateVal, ctpvCd, sggCd, rteId,
-        pageNo: p, mode, timeoutMs, turbo, signal,
-      });
-      if (pageRes && pageRes.data) {
-        allPages.push(extractItems(pageRes.data.Response.body || {}));
+    const totalPages = Math.max(1, Math.ceil(totalCount / numOfRows));
+    const pageShare = 1 / totalPages;
+    const allPages = new Array(totalPages);
+    allPages[0] = extractItems(body);
+    report(pageShare);
+
+    if (totalPages > 1) {
+      const pageTasks = [];
+      for (let p = 2; p <= totalPages; p++) {
+        const pageNo = p;
+        pageTasks.push(async () => {
+          if (signal && signal.aborted) throw new QueryAbortedError();
+          const pageRes = await fetchPage({
+            url, serviceKey, dateParamName, dateValue: dateVal, ctpvCd, sggCd, rteId,
+            pageNo, mode, timeoutMs, turbo, signal,
+          });
+          if (pageRes && pageRes.data) {
+            allPages[pageNo - 1] = extractItems(pageRes.data.Response.body || {});
+          } else {
+            unitFailed = true;
+            if (pageRes && pageRes.errorReason) lastErrorReason = pageRes.errorReason;
+          }
+          report(pageShare);
+        });
+      }
+
+      if (turbo) {
+        await runTasksWithConcurrency(pageTasks, TURBO_CONCURRENCY, signal);
       } else {
-        unitFailed = true;
-        if (pageRes && pageRes.errorReason) lastErrorReason = pageRes.errorReason;
+        for (const pt of pageTasks) {
+          if (signal && signal.aborted) throw new QueryAbortedError();
+          await pt();
+        }
       }
     }
+
     for (const items of allPages) {
+      if (!items) continue;
       for (const item of items) {
         const enriched = { ...item };
         enriched.sttn_nm = resolveStationName(item.sttn_nm, sggCd, ctpvCd, item.sttn_id);
@@ -1222,6 +1348,7 @@ async function fetchAtomicUnit({ mode, serviceKey, rteId, sggCd, dateVal, cacheO
     }
   }
 
+  finishReport();
   if (!unitFailed) {
     await writeAtomicCache(cacheUrl, collected);
   }
@@ -1350,7 +1477,7 @@ async function fetchPeriodForRoutes({
   const routeDataMap = new Map();
   let failedCount = 0;
   const errorReasons = new Set();
-  const concurrency = (!cacheOnly && turbo) ? Math.max(2, Math.min(10, Number(workers) || 5)) : 1;
+  const concurrency = (!cacheOnly && turbo) ? TURBO_CONCURRENCY : 1;
 
   if (mode === "annual" || mode === "monthly") {
     const dateVal = mode === "annual" ? String(year) : `${year}${String(month).padStart(2, "0")}`;
@@ -1366,13 +1493,12 @@ async function fetchPeriodForRoutes({
       for (const sggRaw of sggList) {
         const sggCd = String(sggRaw);
         tasks.push(async () => {
-          const res = await fetchAtomicUnit({ mode, serviceKey, rteId: route.id, sggCd, dateVal, cacheOnly, turbo: concurrency > 1, signal });
+          const res = await fetchAtomicUnit({ mode, serviceKey, rteId: route.id, sggCd, dateVal, cacheOnly, turbo: concurrency > 1, signal, onProgress: onStep });
           if (res.failed) {
             failedCount++;
             if (res.errorReason) errorReasons.add(res.errorReason);
           }
           if (res.items.length) items.push(...res.items);
-          if (onStep) onStep();
         });
       }
     }
@@ -1411,7 +1537,7 @@ async function fetchPeriodForRoutes({
       for (const sggRaw of sggList) {
         const sggCd = String(sggRaw);
         tasks.push(async () => {
-          const res = await fetchAtomicUnit({ mode: "daily", serviceKey, rteId: route.id, sggCd, dateVal: ymd, cacheOnly, turbo: concurrency > 1, signal });
+          const res = await fetchAtomicUnit({ mode: "daily", serviceKey, rteId: route.id, sggCd, dateVal: ymd, cacheOnly, turbo: concurrency > 1, signal, onProgress: onStep });
           if (res.failed) {
             failedCount++;
             if (res.errorReason) errorReasons.add(res.errorReason);
@@ -1420,7 +1546,6 @@ async function fetchPeriodForRoutes({
             validDates.add(ymd);
             items.push(...res.items);
           }
-          if (onStep) onStep();
         });
       }
     }
@@ -3521,10 +3646,11 @@ function setSidebarDisabled(disabled) {
 function setProgress(cur, total) {
   const wrap = document.getElementById("progressWrap");
   wrap.style.display = "flex";
-  const ratio = Math.min(cur / Math.max(total, 1), 1);
-  const pct = Math.round(ratio * 100);
-  document.getElementById("progressFill").style.width = `${pct}%`;
-  document.getElementById("progressText").textContent = `${cur} / ${total} (${pct}%)`;
+  const ratio = Math.min(Math.max(cur, 0) / Math.max(total, 1), 1);
+  const pct = Math.min(100, Math.round(ratio * 100));
+  const doneInt = Math.min(total, Math.floor(cur + 1e-6));
+  document.getElementById("progressFill").style.width = `${(ratio * 100).toFixed(2)}%`;
+  document.getElementById("progressText").textContent = `${doneInt} / ${total} (${pct}%)`;
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -3874,7 +4000,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const useAutoRegion = isAutoAssignRegion();
     const useMissingSearch = isMissingDataSearchEnabled();
     const useTurbo = isTurboActive();
-    const workerCount = useTurbo ? turboWorkers : 1;
+    const workerCount = useTurbo ? TURBO_CONCURRENCY : 1;
     const baseSggList = parseCodes(document.getElementById("sggInput").value);
     const overridesSnapshot = cloneOverridesMap(routeRegionOverrides);
     const compareYoY = document.getElementById("compareYoY").checked;
@@ -3926,10 +4052,11 @@ document.addEventListener("DOMContentLoaded", () => {
     runBtn.classList.add("btn-stop");
     setSidebarDisabled(true);
 
+    resetTurboPacing();
     const totalSteps = totalSggPerDay * daysCount * (compareYoY ? 2 : 1);
     let completedSteps = 0;
-    const onStep = () => {
-      completedSteps++;
+    const onStep = (delta = 1) => {
+      completedSteps = Math.min(totalSteps, completedSteps + delta);
       setProgress(completedSteps, totalSteps);
     };
     setProgress(0, totalSteps);
@@ -4118,9 +4245,7 @@ function removeAdminBox() {
 function syncAdminTurboUI() {
   const wrap = document.getElementById("adminTurboWrap");
   const cb = document.getElementById("adminTurboCheck");
-  const slider = document.getElementById("adminTurboSlider");
-  const valSpan = document.getElementById("adminTurboVal");
-  if (!wrap || !cb || !slider) return;
+  if (!wrap || !cb) return;
 
   const ownReady = isUsingOwnKey() && ((document.getElementById("apiKeyInput")?.value || "").trim().length > 0);
   if (!ownReady) {
@@ -4128,9 +4253,7 @@ function syncAdminTurboUI() {
     cb.checked = false;
   }
   cb.disabled = !ownReady;
-  slider.disabled = !ownReady || !turboEnabled;
   wrap.classList.toggle("admin-turbo-disabled", !ownReady);
-  if (valSpan) valSpan.textContent = `${turboWorkers}개`;
 }
 
 function renderAdminStatsBox(data) {
@@ -4166,30 +4289,10 @@ function renderAdminStatsBox(data) {
     syncAdminTurboUI();
   });
   const turboText = document.createElement("span");
-  turboText.textContent = "터보 모드 (내 API 전용)";
+  turboText.textContent = "터보 모드 (2배 동시 조회 · 내 API 전용)";
   turboLabel.append(turboCb, turboText);
 
-  const sliderRow = document.createElement("div");
-  sliderRow.className = "admin-turbo-slider-row";
-  const sliderLabel = document.createElement("span");
-  sliderLabel.textContent = "동시 요청";
-  const slider = document.createElement("input");
-  slider.type = "range";
-  slider.id = "adminTurboSlider";
-  slider.min = "2";
-  slider.max = "10";
-  slider.step = "1";
-  slider.value = String(turboWorkers);
-  const valSpan = document.createElement("span");
-  valSpan.id = "adminTurboVal";
-  valSpan.textContent = `${turboWorkers}개`;
-  slider.addEventListener("input", () => {
-    turboWorkers = Number(slider.value) || 5;
-    valSpan.textContent = `${turboWorkers}개`;
-  });
-  sliderRow.append(sliderLabel, slider, valSpan);
-
-  turboWrap.append(turboLabel, sliderRow);
+  turboWrap.append(turboLabel);
   box.appendChild(turboWrap);
   syncAdminTurboUI();
 

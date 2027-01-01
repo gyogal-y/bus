@@ -2080,6 +2080,31 @@ function collectEntityDates(entity, routeMap) {
   return [...dateSet].sort();
 }
 
+function formatResultPeriodLabel(result) {
+  if (!result) return "";
+  const mode = result.mode;
+  const tag = String(result.periodTag || "").trim();
+  if (mode === "daily") {
+    const m = tag.match(/^(\d{8})_(\d{8})$/);
+    if (m) {
+      const [, s, e] = m;
+      if (s === e) return formatYmdWithDow(s);
+      return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}~${e.slice(0, 4)}-${e.slice(4, 6)}-${e.slice(6, 8)}`;
+    }
+    if (/^\d{8}$/.test(tag)) return formatYmdWithDow(tag);
+    return tag;
+  }
+  if (mode === "monthly") {
+    if (/^\d{6}$/.test(tag)) return `${tag.slice(0, 4)}년 ${Number(tag.slice(4, 6))}월`;
+    return tag;
+  }
+  if (mode === "annual") {
+    if (/^\d{4}$/.test(tag)) return `${tag}년`;
+    return tag;
+  }
+  return tag;
+}
+
 function buildMultiRouteViewData(
   result, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip, dailyViewMode = "dow"
 ) {
@@ -2307,7 +2332,7 @@ function buildMultiRouteViewData(
       appendBlockRows({
         blockId: entity.id,
         routeDisplayNo: entity.no,
-        dateLabel: "",
+        dateLabel: formatResultPeriodLabel(result),
         curAgg,
         prevAgg,
       });
@@ -2420,6 +2445,11 @@ function estimateColumnWidths(columns, numericCols, rows, diffCols, usePercent) 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (r._rowType === "routeTotal") {
+      if (r._dateLabel) {
+        const labelPx = measureApproxTextPx(r._dateLabel, 9.5) + 12;
+        const neededCodePx = Math.ceil(labelPx - 52);
+        if (neededCodePx > maxCodePx) maxCodePx = neededCodePx;
+      }
       // 수치 열 최대값은 총합 행에서 결정됨
       for (const col of numericCols) {
         const v = r[col];
@@ -2866,7 +2896,17 @@ async function downloadExcel() {
       added.outlineLevel = 0;
       added.font = { bold: true };
       ws.mergeCells(excelRowNum, 1, excelRowNum, 2);
-      ws.getCell(excelRowNum, 1).alignment = { horizontal: "center", vertical: "middle", wrapText: !!r._dateLabel };
+      const titleCell = ws.getCell(excelRowNum, 1);
+      if (r._dateLabel) {
+        titleCell.value = {
+          richText: [
+            { font: { bold: true, size: 11 }, text: `${r._routeNo}\n` },
+            { font: { bold: false, size: 9, color: { argb: "FF6B7280" } }, text: r._dateLabel },
+          ],
+        };
+        added.height = 32;
+      }
+      titleCell.alignment = { horizontal: "center", vertical: "middle", wrapText: !!r._dateLabel };
     } else {
       added.outlineLevel = 1;
       if (r._rowType === "utTotal") {
@@ -2919,6 +2959,12 @@ async function downloadExcel() {
     }
   }
 
+  if (colIndexMap["정류장 코드"]) {
+    ws.getColumn(colIndexMap["정류장 코드"]).width = 14;
+  }
+  if (colIndexMap["정류장 순번"]) {
+    ws.getColumn(colIndexMap["정류장 순번"]).width = 10;
+  }
   if (colIndexMap["정류장 명칭"]) {
     ws.getColumn(colIndexMap["정류장 명칭"]).width = pxToExcelWidth(350);
   }
@@ -3970,9 +4016,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Modals open/close (즉시 반영)
   document.getElementById("openRouteBtn").addEventListener("click", () => {
+    const searchInput = document.getElementById("routeSearchInput");
+    searchInput.value = "";
+    renderRouteSearch("");
     updateRouteModalUI();
     document.getElementById("routeModal").classList.add("open");
-    document.getElementById("routeSearchInput").focus();
+    searchInput.focus();
   });
 
   document.getElementById("openRegionBtn").addEventListener("click", () => {

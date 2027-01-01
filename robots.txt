@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://gyogal-y.github.io/bus/sitemap.xml

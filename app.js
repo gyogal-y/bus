@@ -2326,6 +2326,19 @@ function getStationMergeKey(row) {
   return `${row._routeId}|${row._rowType}|${row["정류장 코드"]}|${seq}|${row["정류장 명칭"]}`;
 }
 
+const VSCROLL_ROW_HEIGHT = 29;
+const VSCROLL_DATE_ROW_HEIGHT = 44;
+const VSCROLL_OVERSCAN = 12;
+const MERGE_ID_COLS = new Set(["정류장 코드", "정류장 순번", "정류장 명칭"]);
+
+let virtualTableState = null;
+let vscrollRafId = 0;
+
+function fastFormatInt(n) {
+  if (n >= -999 && n <= 999) return String(n);
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
 function formatNumericDisplay(val, isDiff, isMetric, usePercent) {
   if (val === null || val === undefined || val === "") {
     return { text: "-", cls: "diff-muted" };
@@ -2344,17 +2357,17 @@ function formatNumericDisplay(val, isDiff, isMetric, usePercent) {
     const rounded = Math.round(num) || 0;
     const sign = rounded > 0 ? "+" : "";
     const cls = rounded > 0 ? "diff-pos" : (rounded < 0 ? "diff-neg" : "diff-muted");
-    return { text: `${sign}${rounded.toLocaleString("ko-KR")}`, cls };
+    return { text: `${sign}${fastFormatInt(rounded)}`, cls };
   }
 
   const roundedVal = Math.round(num) || 0;
-  return { text: roundedVal.toLocaleString("ko-KR"), cls: "" };
+  return { text: fastFormatInt(roundedVal), cls: "" };
 }
 
 function formatCellHtml(val, isDiff, isMetric, usePercent, extraAttrs = "") {
   const { text, cls } = formatNumericDisplay(val, isDiff, isMetric, usePercent);
   const fullCls = cls ? `num ${cls}` : "num";
-  return `<td class="${fullCls}"${extraAttrs}>${escapeHtml(text)}</td>`;
+  return `<td class="${fullCls}"${extraAttrs}>${text}</td>`;
 }
 
 function formatHeaderHtml(col) {
@@ -2374,73 +2387,285 @@ function formatHeaderHtml(col) {
   return escapeHtml(col);
 }
 
-// 전체 펼침 기준으로 각 칼럼 너비 측정 후 고정 (가로 스크롤 최소화 + 승차/하차/증감 열 너비 통일)
-function lockExpandedColumnWidths(table, columns, numericCols) {
-  table.classList.add("measuring-widths");
-  table.style.tableLayout = "auto";
-  table.style.width = "max-content";
-  const oldColgroup = table.querySelector("colgroup");
-  if (oldColgroup) oldColgroup.remove();
+function measureApproxTextPx(str, fontSize = 12.5) {
+  let px = 0;
+  const s = String(str || "");
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    px += (code >= 0x3000) ? fontSize : (fontSize * 0.58);
+  }
+  return Math.ceil(px);
+}
 
-  const headerCells = table.querySelectorAll("thead th");
-  if (!headerCells.length) {
-    table.classList.remove("measuring-widths");
+// DOM table-layout:auto 실측 없이 JS에서 즉시 열 너비 산출 (대용량 시간대별 Reflow 제거)
+function estimateColumnWidths(columns, numericCols, rows, diffCols, usePercent) {
+  const numSet = new Set(numericCols);
+  let maxCodePx = 68;
+  let maxSttnPx = 96;
+  let maxUtPx = 72;
+  let maxNumPx = 56;
+
+  // 헤더 폭 반영
+  for (const col of columns) {
+    if (!numSet.has(col)) continue;
+    const hdr = formatHeaderHtml(col).split("<br>");
+    for (const line of hdr) {
+      const w = measureApproxTextPx(line, 12) + 14;
+      if (w > maxNumPx) maxNumPx = w;
+    }
+  }
+
+  // 데이터 폭 반영 (수치 열은 routeTotal 중심 + 일부 샘플만 스캔해 O(1)급 속도 유지)
+  const sampleLimit = Math.min(rows.length, 300);
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r._rowType === "routeTotal") {
+      // 수치 열 최대값은 총합 행에서 결정됨
+      for (const col of numericCols) {
+        const v = r[col];
+        if (v === null || v === undefined || v === "") continue;
+        const disp = formatNumericDisplay(v, diffCols.has(col), false, usePercent);
+        const w = measureApproxTextPx(disp.text, 12.5) + 16;
+        if (w > maxNumPx) maxNumPx = w;
+      }
+    }
+    if (i < sampleLimit) {
+      if (r._rowType === "station") {
+        const codeW = measureApproxTextPx(r["정류장 코드"], 12.5) + 16;
+        if (codeW > maxCodePx) maxCodePx = codeW;
+      }
+      const nm = r["정류장 명칭"];
+      if (nm) {
+        const nmW = measureApproxTextPx(nm, 12.5) + 16;
+        if (nmW > maxSttnPx) maxSttnPx = nmW;
+      }
+      if (r["이용자 유형"]) {
+        const utW = measureApproxTextPx(r["이용자 유형"], 12.5) + 16;
+        if (utW > maxUtPx) maxUtPx = utW;
+      }
+    }
+  }
+
+  maxCodePx = Math.min(110, Math.max(68, maxCodePx));
+  maxSttnPx = Math.min(200, Math.max(96, maxSttnPx));
+  maxUtPx = Math.min(120, Math.max(68, maxUtPx));
+  maxNumPx = Math.min(120, Math.max(56, maxNumPx));
+
+  const widths = columns.map(col => {
+    if (col === "정류장 코드") return maxCodePx;
+    if (col === "정류장 순번") return 52;
+    if (col === "정류장 명칭") return maxSttnPx;
+    if (col === "이용자 유형") return maxUtPx;
+    return maxNumPx;
+  });
+
+  const totalWidth = widths.reduce((a, b) => a + b, 0);
+  return { widths, totalWidth };
+}
+
+function findOffsetIndex(offsets, y) {
+  let lo = 0;
+  let hi = offsets.length - 2;
+  if (hi < 0) return 0;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid + 1] <= y) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function rebuildVirtualVisibleRows() {
+  if (!virtualTableState) return;
+  const { view } = virtualTableState;
+  const { rows, useUserType } = view;
+  const visibleRows = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r._rowType !== "routeTotal" && collapsedRoutes.has(r._routeId)) continue;
+    visibleRows.push({
+      row: r,
+      origIdx: i,
+      sameAsPrev: false,
+      sameAsNext: false,
+    });
+  }
+
+  if (useUserType && visibleRows.length > 1) {
+    for (let i = 0; i < visibleRows.length; i++) {
+      const k = getStationMergeKey(visibleRows[i].row);
+      if (!k) continue;
+      if (i > 0 && getStationMergeKey(visibleRows[i - 1].row) === k) {
+        visibleRows[i].sameAsPrev = true;
+      }
+      if (i + 1 < visibleRows.length && getStationMergeKey(visibleRows[i + 1].row) === k) {
+        visibleRows[i].sameAsNext = true;
+      }
+    }
+  }
+
+  const rowOffsets = new Array(visibleRows.length + 1);
+  rowOffsets[0] = 0;
+  for (let i = 0; i < visibleRows.length; i++) {
+    const h = visibleRows[i].row._dateLabel ? VSCROLL_DATE_ROW_HEIGHT : VSCROLL_ROW_HEIGHT;
+    rowOffsets[i + 1] = rowOffsets[i] + h;
+  }
+
+  virtualTableState.visibleRows = visibleRows;
+  virtualTableState.rowOffsets = rowOffsets;
+  virtualTableState.totalHeight = rowOffsets[visibleRows.length] || 0;
+  virtualTableState.lastStart = -1;
+  virtualTableState.lastEnd = -1;
+}
+
+function buildVirtualRowHtml(entry, state, isFirstVisible) {
+  const { view, numSet } = state;
+  const { columns, diffCols, diffBaseMap, goffToRideMap, useUserType, usePercent } = view;
+  const r = entry.row;
+  const origIdx = entry.origIdx;
+
+  const trClasses = [];
+  if (r._rowType === "routeTotal") {
+    trClasses.push("total-row", "route-total-row");
+    if (r._dateLabel) trClasses.push("route-date-row");
+  } else if (r._rowType === "utTotal") {
+    trClasses.push("total-row");
+  } else if (r._rowType === "metric") {
+    trClasses.push("metric-row");
+  } else if (r._isBranchOnly) {
+    trClasses.push("branch-only-row");
+  }
+
+  const parts = [];
+  const routeIdEsc = escapeHtml(r._routeId);
+  if (r._rowType === "routeTotal") {
+    parts.push(`<tr class="${trClasses.join(" ")}" data-route-id="${routeIdEsc}" data-row-index="${origIdx}" data-toggle-route="${routeIdEsc}">`);
+  } else {
+    parts.push(`<tr class="${trClasses.join(" ")}" data-route-id="${routeIdEsc}" data-row-index="${origIdx}">`);
+  }
+
+  const isCollapsed = r._rowType === "routeTotal" && collapsedRoutes.has(r._routeId);
+  const foldGlyph = isCollapsed ? "▶" : "▼";
+
+  for (let cIdx = 0; cIdx < columns.length; cIdx++) {
+    const col = columns[cIdx];
+
+    if (r._rowType === "routeTotal") {
+      if (col === "정류장 코드") {
+        if (r._dateLabel) {
+          parts.push(`<td class="ctr route-date-cell" colspan="2"><span class="fold-icon">${foldGlyph}</span>${escapeHtml(r._routeNo)}<br><span class="route-date-sub">${escapeHtml(r._dateLabel)}</span></td>`);
+        } else {
+          parts.push(`<td class="ctr" colspan="2"><span class="fold-icon">${foldGlyph}</span>${escapeHtml(r._routeNo)}</td>`);
+        }
+        continue;
+      }
+      if (col === "정류장 순번") continue;
+    }
+
+    if (r._rowType === "metric" && goffToRideMap.has(col)) {
+      const rideCol = goffToRideMap.get(col);
+      const placeholder = r._metricType === "veh" ? "대수" : "횟수";
+      const valStr = r[col] !== null && r[col] !== undefined ? String(r[col]) : "";
+      parts.push(`<td class="num ops-input-cell"><input type="number" class="ops-cell-input" min="0" step="any" placeholder="${placeholder}" value="${escapeHtml(valStr)}" data-row-index="${origIdx}" data-route-id="${routeIdEsc}" data-metric-type="${escapeHtml(r._metricType)}" data-goff-col="${escapeHtml(col)}" data-ride-col="${escapeHtml(rideCol)}" /></td>`);
+      continue;
+    }
+
+    if (useUserType && MERGE_ID_COLS.has(col) && (r._rowType === "station" || r._rowType === "utTotal")) {
+      const baseCls = col === "정류장 순번" ? "ctr" : "txt";
+      const cls = entry.sameAsNext ? `${baseCls} merged-has-next` : baseCls;
+      if (entry.sameAsPrev && !isFirstVisible) {
+        parts.push(`<td class="${cls}"></td>`);
+      } else {
+        const val = r[col] === null || r[col] === undefined ? "" : String(r[col]);
+        parts.push(`<td class="${cls}">${escapeHtml(val)}</td>`);
+      }
+      continue;
+    }
+
+    if (numSet.has(col)) {
+      let extraAttrs = "";
+      if (r._rowType === "metric") {
+        if (diffCols.has(col)) {
+          const base = diffBaseMap.get(col);
+          if (base && !goffToRideMap.has(base)) {
+            extraAttrs = ` data-metric-diff-for="${escapeHtml(base)}"`;
+          }
+        } else {
+          extraAttrs = ` data-metric-val-for="${escapeHtml(col)}"`;
+        }
+      }
+      parts.push(formatCellHtml(r[col], diffCols.has(col), r._isMetric, usePercent, extraAttrs));
+    } else {
+      const val = r[col] === null || r[col] === undefined ? "" : String(r[col]);
+      const cls = col === "정류장 순번" ? "ctr" : "txt";
+      parts.push(`<td class="${cls}">${escapeHtml(val)}</td>`);
+    }
+  }
+
+  parts.push("</tr>");
+  return parts.join("");
+}
+
+function renderVirtualBody(force = false) {
+  if (!virtualTableState) return;
+  const tableWrap = document.getElementById("tableWrap");
+  const tbody = document.getElementById("resultTbody");
+  if (!tableWrap || !tbody) return;
+
+  const { visibleRows, rowOffsets, totalHeight, view } = virtualTableState;
+  const totalCount = visibleRows.length;
+  if (!totalCount) {
+    tbody.innerHTML = "";
+    virtualTableState.lastStart = 0;
+    virtualTableState.lastEnd = 0;
     return;
   }
 
-  const widths = [];
-  headerCells.forEach(th => {
-    widths.push(Math.ceil(th.getBoundingClientRect().width));
-  });
-  table.classList.remove("measuring-widths");
+  const scrollTop = Math.max(0, tableWrap.scrollTop || 0);
+  const viewH = tableWrap.clientHeight || 600;
+  const firstVis = findOffsetIndex(rowOffsets, scrollTop);
+  const lastVis = findOffsetIndex(rowOffsets, scrollTop + viewH);
 
-  // 모든 수치 열(승차/하차/증감/시간대별)을 동일한 컴팩트 너비로 통일
-  if (Array.isArray(columns) && Array.isArray(numericCols) && numericCols.length) {
-    const numSet = new Set(numericCols);
-    const numIndices = [];
-    let maxNumWidth = 56;
-    columns.forEach((col, idx) => {
-      if (numSet.has(col)) {
-        numIndices.push(idx);
-        if (widths[idx] > maxNumWidth) maxNumWidth = widths[idx];
-      }
-    });
-    for (const idx of numIndices) {
-      widths[idx] = maxNumWidth;
-    }
+  const startIdx = Math.max(0, firstVis - VSCROLL_OVERSCAN);
+  const endIdx = Math.min(totalCount, lastVis + 1 + VSCROLL_OVERSCAN);
+
+  if (!force && startIdx === virtualTableState.lastStart && endIdx === virtualTableState.lastEnd) {
+    return;
+  }
+  virtualTableState.lastStart = startIdx;
+  virtualTableState.lastEnd = endIdx;
+
+  const topPad = rowOffsets[startIdx] || 0;
+  const bottomPad = Math.max(0, totalHeight - (rowOffsets[endIdx] || totalHeight));
+  const colSpanAll = view.columns.length;
+
+  const parts = [];
+  if (topPad > 0) {
+    parts.push(`<tr class="vscroll-spacer" aria-hidden="true"><td colspan="${colSpanAll}" style="height:${topPad}px;"></td></tr>`);
+  }
+  for (let i = startIdx; i < endIdx; i++) {
+    parts.push(buildVirtualRowHtml(visibleRows[i], virtualTableState, i === startIdx));
+  }
+  if (bottomPad > 0) {
+    parts.push(`<tr class="vscroll-spacer" aria-hidden="true"><td colspan="${colSpanAll}" style="height:${bottomPad}px;"></td></tr>`);
   }
 
-  // 정류장 명칭은 과도하게 넓어지지 않도록 상한 적용
-  const sttnIdx = columns.indexOf("정류장 명칭");
-  if (sttnIdx >= 0 && widths[sttnIdx] > 200) {
-    widths[sttnIdx] = 200;
-  }
-
-  const totalWidth = widths.reduce((a, b) => a + b, 0);
-
-  const colgroup = document.createElement("colgroup");
-  for (const w of widths) {
-    const col = document.createElement("col");
-    col.style.width = `${w}px`;
-    colgroup.appendChild(col);
-  }
-  table.insertBefore(colgroup, table.firstChild);
-  table.style.width = `${totalWidth}px`;
-  table.style.tableLayout = "fixed";
+  tbody.innerHTML = parts.join("");
 }
 
-function applyCollapsedRowStates(table) {
-  table.querySelectorAll("tbody tr").forEach(tr => {
-    const rid = tr.dataset.routeId;
-    if (!rid) return;
-    const isCollapsed = collapsedRoutes.has(rid);
-    if (tr.dataset.toggleRoute) {
-      const icon = tr.querySelector(".fold-icon");
-      if (icon) icon.textContent = isCollapsed ? "▶" : "▼";
-    } else {
-      tr.classList.toggle("hidden-row", isCollapsed);
-    }
+function scheduleVirtualRender() {
+  if (vscrollRafId) return;
+  vscrollRafId = requestAnimationFrame(() => {
+    vscrollRafId = 0;
+    renderVirtualBody(false);
   });
+}
+
+function applyCollapsedRowStates() {
+  if (!virtualTableState) return;
+  rebuildVirtualVisibleRows();
+  renderVirtualBody(true);
 }
 
 function updateMergeButtonUI() {
@@ -2462,6 +2687,7 @@ function renderResultTable() {
   const tableWrap = document.getElementById("tableWrap");
 
   if (!lastResult) {
+    virtualTableState = null;
     togglesEl.style.display = "none";
     downloadBtn.style.display = "none";
     includeRawWrap.style.display = "none";
@@ -2502,14 +2728,16 @@ function renderResultTable() {
   const view = buildMultiRouteViewData(
     lastResult, useDailyAvg, useUserType, useTimeZone, usePercent, showPerVehicle, showPerTrip, dailyViewMode
   );
-  const { columns, numericCols, diffCols, diffBaseMap, goffToRideMap, rows, entities } = view;
-  lastResult.currentView = { ...view, useUserType, usePercent };
+  const { columns, numericCols, diffCols, rows, entities } = view;
+  const fullView = { ...view, useUserType, usePercent };
+  lastResult.currentView = fullView;
   if (lastResult.periodTag && entities && entities.length) {
     lastResult.filename = buildResultFilename(entities, lastResult.periodTag);
   }
 
   const table = document.getElementById("resultTable");
   if (!rows.length) {
+    virtualTableState = null;
     togglesEl.style.display = "none";
     downloadBtn.style.display = "none";
     includeRawWrap.style.display = "none";
@@ -2519,111 +2747,32 @@ function renderResultTable() {
     return;
   }
 
-  const mergeCols = new Set(["정류장 코드", "정류장 순번", "정류장 명칭"]);
-  const numSet = new Set(numericCols);
+  const { widths, totalWidth } = estimateColumnWidths(columns, numericCols, rows, diffCols, usePercent);
+  const colHtml = "<colgroup>" + widths.map(w => `<col style="width:${w}px">`).join("") + "</colgroup>";
+  const headHtml = "<thead><tr>" + columns.map(c => `<th>${formatHeaderHtml(c)}</th>`).join("") + "</tr></thead>";
 
-  const spanMap = new Map();
-  if (useUserType) {
-    let i = 0;
-    while (i < rows.length) {
-      const k = getStationMergeKey(rows[i]);
-      if (!k) {
-        spanMap.set(i, 1);
-        i++;
-        continue;
-      }
-      let j = i + 1;
-      while (j < rows.length && getStationMergeKey(rows[j]) === k) j++;
-      spanMap.set(i, j - i);
-      for (let m = i + 1; m < j; m++) spanMap.set(m, 0);
-      i = j;
-    }
-  }
-
-  let html = "<thead><tr>" + columns.map(c => `<th>${formatHeaderHtml(c)}</th>`).join("") + "</tr></thead><tbody>";
-
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    const trClasses = [];
-    if (r._rowType === "routeTotal") {
-      trClasses.push("total-row", "route-total-row");
-    } else if (r._rowType === "utTotal") {
-      trClasses.push("total-row");
-    } else if (r._rowType === "metric") {
-      trClasses.push("metric-row");
-    } else if (r._isBranchOnly) {
-      trClasses.push("branch-only-row");
-    }
-
-    const attrs = [`data-route-id="${escapeHtml(r._routeId)}"`, `data-row-index="${i}"`];
-    if (r._rowType === "routeTotal") {
-      attrs.push(`data-toggle-route="${escapeHtml(r._routeId)}"`);
-    }
-    html += `<tr class="${trClasses.join(" ")}" ${attrs.join(" ")}>`;
-
-    for (let cIdx = 0; cIdx < columns.length; cIdx++) {
-      const col = columns[cIdx];
-
-      if (r._rowType === "routeTotal") {
-        if (col === "정류장 코드") {
-          if (r._dateLabel) {
-            html += `<td class="ctr route-date-cell" colspan="2"><span class="fold-icon">▼</span>${escapeHtml(r._routeNo)}<br><span class="route-date-sub">${escapeHtml(r._dateLabel)}</span></td>`;
-          } else {
-            html += `<td class="ctr" colspan="2"><span class="fold-icon">▼</span>${escapeHtml(r._routeNo)}</td>`;
-          }
-          continue;
-        }
-        if (col === "정류장 순번") continue;
-      }
-
-      if (r._rowType === "metric" && goffToRideMap.has(col)) {
-        const rideCol = goffToRideMap.get(col);
-        const placeholder = r._metricType === "veh" ? "대수" : "횟수";
-        const valStr = r[col] !== null && r[col] !== undefined ? String(r[col]) : "";
-        html += `<td class="num ops-input-cell"><input type="number" class="ops-cell-input" min="0" step="any" placeholder="${placeholder}" value="${escapeHtml(valStr)}" data-row-index="${i}" data-route-id="${escapeHtml(r._routeId)}" data-metric-type="${escapeHtml(r._metricType)}" data-goff-col="${escapeHtml(col)}" data-ride-col="${escapeHtml(rideCol)}" /></td>`;
-        continue;
-      }
-
-      if (useUserType && mergeCols.has(col) && (r._rowType === "station" || r._rowType === "utTotal")) {
-        const span = spanMap.get(i);
-        if (span === 0) continue;
-        const val = r[col] === null || r[col] === undefined ? "" : String(r[col]);
-        const cls = col === "정류장 순번" ? "ctr" : "txt";
-        html += `<td class="${cls}"${span > 1 ? ` rowspan="${span}"` : ""}>${escapeHtml(val)}</td>`;
-      } else if (numSet.has(col)) {
-        let extraAttrs = "";
-        if (r._rowType === "metric") {
-          if (diffCols.has(col)) {
-            const base = diffBaseMap.get(col);
-            if (base && !goffToRideMap.has(base)) {
-              extraAttrs = ` data-metric-diff-for="${escapeHtml(base)}"`;
-            }
-          } else {
-            extraAttrs = ` data-metric-val-for="${escapeHtml(col)}"`;
-          }
-        }
-        html += formatCellHtml(r[col], diffCols.has(col), r._isMetric, usePercent, extraAttrs);
-      } else {
-        const val = r[col] === null || r[col] === undefined ? "" : String(r[col]);
-        const cls = col === "정류장 순번" ? "ctr" : "txt";
-        html += `<td class="${cls}">${escapeHtml(val)}</td>`;
-      }
-    }
-    html += "</tr>";
-  }
-
-  html += "</tbody>";
   togglesEl.style.display = "flex";
   downloadBtn.style.display = "inline-block";
   includeRawWrap.style.display = "inline-flex";
   if (tableControlRow) tableControlRow.style.display = "flex";
   tableWrap.style.display = "block";
-  table.innerHTML = html;
+
+  table.style.width = `${totalWidth}px`;
+  table.style.tableLayout = "fixed";
+  table.innerHTML = colHtml + headHtml + '<tbody id="resultTbody"></tbody>';
   updateMergeButtonUI();
 
-  // 전체 펼친 상태로 칼럼 너비를 고정한 뒤 접힘 상태 반영
-  lockExpandedColumnWidths(table, columns, numericCols);
-  applyCollapsedRowStates(table);
+  virtualTableState = {
+    view: fullView,
+    numSet: new Set(numericCols),
+    visibleRows: [],
+    rowOffsets: [0],
+    totalHeight: 0,
+    lastStart: -1,
+    lastEnd: -1,
+  };
+  rebuildVirtualVisibleRows();
+  renderVirtualBody(true);
 }
 
 function handleOpsCellInput(inputEl) {
@@ -3958,6 +4107,12 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("togglePerTrip").addEventListener("change", renderResultTable);
   document.getElementById("togglePercent").addEventListener("change", renderResultTable);
   document.getElementById("downloadBtn").addEventListener("click", downloadExcel);
+
+  const tableWrapEl = document.getElementById("tableWrap");
+  if (tableWrapEl) {
+    tableWrapEl.addEventListener("scroll", scheduleVirtualRender, { passive: true });
+  }
+  window.addEventListener("resize", scheduleVirtualRender, { passive: true });
 
   const resultTable = document.getElementById("resultTable");
   resultTable.addEventListener("click", e => {

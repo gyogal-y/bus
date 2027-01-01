@@ -5,20 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://apis.data.go.kr https://*.workers.dev; frame-src https://challenges.cloudflare.com; img-src 'self' data: blob:; object-src 'none'; base-uri 'self';" />
-  <title>버스 노선 승하차량 조회</title>
-  <meta name="description" content="전국 버스 노선별·정류장별 일별·월별·연도별 승하차량, 요일별·시간대별·이용자 유형별 이용 통계 조회 및 엑셀 다운로드 웹 도구입니다." />
-  <meta name="keywords" content="버스 승하차량, 버스 노선 승하차, 정류장 승하차, 대중교통 이용량, 공공데이터 버스 통계, 버스 이용객 조회" />
-  <meta name="robots" content="index, follow" />
-  <link rel="canonical" href="https://gyogal-y.github.io/bus/" />
-  <meta property="og:type" content="website" />
-  <meta property="og:locale" content="ko_KR" />
-  <meta property="og:site_name" content="버스 노선 승하차량 조회" />
-  <meta property="og:title" content="버스 노선 승하차량 조회" />
-  <meta property="og:description" content="전국 버스 노선별·정류장별 일별·월별·연도별 승하차량 및 요일별·시간대별·이용자 유형별 통계 조회와 엑셀 다운로드를 지원합니다." />
-  <meta property="og:url" content="https://gyogal-y.github.io/bus/" />
-  <meta name="twitter:card" content="summary" />
-  <meta name="twitter:title" content="버스 노선 승하차량 조회" />
-  <meta name="twitter:description" content="전국 버스 노선별·정류장별 일별·월별·연도별 승하차량 및 이용 통계 조회 웹 도구" />
+  <title>버스 노선 승하차량 조회 | 전국 버스·대중교통 이용객 통계</title>
   <style>
     :root {
       --bg: #ffffff;
@@ -33,6 +20,17 @@
       --accent-bg: #fdf2f2;
     }
     * { box-sizing: border-box; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
@@ -1041,6 +1039,19 @@
       .region-grid.search-grid { grid-template-columns: repeat(2, 1fr); }
     }
   </style>
+  <meta name="description" content="전국 버스 노선별·정류장별 버스 이용객 및 대중교통 이용객 통계를 일별·월별·연도별로 조회하는 교통카드 빅데이터 기반 웹 도구입니다. 승하차량, 요일별·시간대별·이용자 유형별 이용량, 전년 동기간 비교와 엑셀 다운로드를 지원합니다." />
+  <meta name="keywords" content="버스 승하차량, 버스 이용객, 대중교통 이용객, 대중교통 이용 통계, 버스 노선 이용량, 버스 승객수, 버스 수송실적, 정류장 승하차, 교통카드 빅데이터, 공공데이터 버스 통계, 시내버스 이용객, 광역버스 이용객, 마을버스 이용객" />
+  <meta name="robots" content="index, follow, max-snippet:-1" />
+  <link rel="canonical" href="https://gyogal-y.github.io/bus/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="ko_KR" />
+  <meta property="og:site_name" content="버스 노선 승하차량 조회" />
+  <meta property="og:title" content="버스 노선 승하차량 조회 | 전국 버스·대중교통 이용객 통계" />
+  <meta property="og:description" content="전국 버스 노선별·정류장별 버스 이용객 및 대중교통 이용 통계를 일별·월별·연도별로 조회하고 요일별·시간대별·이용자 유형별 승하차량 분석과 엑셀 다운로드를 지원합니다." />
+  <meta property="og:url" content="https://gyogal-y.github.io/bus/" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="버스 노선 승하차량 조회 | 전국 버스·대중교통 이용객 통계" />
+  <meta name="twitter:description" content="전국 버스 이용객·대중교통 이용 통계 및 노선별·정류장별 승하차량 조회 웹 도구" />
 </head>
 <body>
   <div class="layout">
@@ -1400,5 +1411,28 @@
   <script src="regions.js"></script>
   <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
   <script src="app.js"></script>
+  <footer class="sr-only">
+    <h1>버스 노선 승하차량 및 대중교통 이용객 통계 조회</h1>
+    <p>전국 시내버스·광역버스·마을버스 노선별 및 정류장별 일별·월별·연도별 버스 이용객, 대중교통 이용량, 시간대별·요일별·이용자 유형별 승하차 통계를 조회할 수 있습니다.</p>
+  </footer>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "버스 노선 승하차량 조회",
+    "alternateName": ["버스 이용객 조회", "대중교통 이용객 통계", "교통카드 버스 승하차량 통계"],
+    "url": "https://gyogal-y.github.io/bus/",
+    "inLanguage": "ko",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "Web",
+    "description": "교통카드 빅데이터 공공데이터 API를 활용해 전국 버스 노선별·정류장별 버스 이용객과 대중교통 이용 통계를 일별·월별·연도별로 조회하고 엑셀로 내려받을 수 있는 웹 도구입니다.",
+    "keywords": "버스 승하차량, 버스 이용객, 대중교통 이용객, 대중교통 이용 통계, 버스 노선 이용량, 교통카드 빅데이터",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "KRW"
+    }
+  }
+  </script>
 </body>
 </html>

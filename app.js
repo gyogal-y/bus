@@ -2874,7 +2874,7 @@ async function downloadExcel() {
   if (!lastResult || !lastResult.currentView || !lastResult.currentView.rows.length) return;
   const { columns, numericCols, diffCols, goffToRideMap, rows, useUserType, usePercent } = lastResult.currentView;
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet("집계결과");
+  const ws = wb.addWorksheet("집계결과", { views: [{}] });
   ws.properties.outlineProperties = { summaryBelow: false, summaryRight: false };
 
   ws.addRow(columns);
@@ -2900,13 +2900,15 @@ async function downloadExcel() {
       if (r._dateLabel) {
         titleCell.value = {
           richText: [
-            { font: { bold: true, size: 11 }, text: `${r._routeNo}\n` },
+            { font: { bold: true, size: 11 }, text: `${safeExcelCell(r._routeNo)}\n` },
             { font: { bold: false, size: 9, color: { argb: "FF6B7280" } }, text: r._dateLabel },
           ],
         };
-        added.height = 32;
       }
       titleCell.alignment = { horizontal: "center", vertical: "middle", wrapText: !!r._dateLabel };
+      if (r._dateLabel) {
+        ws.getRow(excelRowNum).height = 34;
+      }
     } else {
       added.outlineLevel = 1;
       if (r._rowType === "utTotal") {

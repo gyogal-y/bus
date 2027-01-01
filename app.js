@@ -2622,8 +2622,11 @@ function renderVirtualBody(force = false) {
     return;
   }
 
-  const scrollTop = Math.max(0, tableWrap.scrollTop || 0);
-  const viewH = tableWrap.clientHeight || 600;
+  const parentH = tableWrap.parentElement ? (tableWrap.parentElement.clientHeight || 0) : 0;
+  const winH = window.innerHeight || 900;
+  const viewH = Math.max(tableWrap.clientHeight || 0, parentH > 0 ? parentH : winH, 600);
+  const maxScroll = Math.max(0, totalHeight - viewH);
+  const scrollTop = Math.min(Math.max(0, tableWrap.scrollTop || 0), maxScroll);
   const firstVis = findOffsetIndex(rowOffsets, scrollTop);
   const lastVis = findOffsetIndex(rowOffsets, scrollTop + viewH);
 

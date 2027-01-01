@@ -2880,6 +2880,7 @@ async function downloadExcel() {
   ws.addRow(columns);
   const colIndexMap = {};
   columns.forEach((c, idx) => { colIndexMap[c] = idx + 1; });
+  const tallTotalRowNums = [];
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
@@ -2893,9 +2894,7 @@ async function downloadExcel() {
     const excelRowNum = i + 2;
 
     if (r._rowType === "routeTotal") {
-      added.outlineLevel = 0;
       added.font = { bold: true };
-      ws.mergeCells(excelRowNum, 1, excelRowNum, 2);
       const titleCell = ws.getCell(excelRowNum, 1);
       if (r._dateLabel) {
         titleCell.value = {
@@ -2904,11 +2903,10 @@ async function downloadExcel() {
             { font: { bold: false, size: 9, color: { argb: "FF6B7280" } }, text: r._dateLabel },
           ],
         };
+        tallTotalRowNums.push(excelRowNum);
       }
+      ws.mergeCells(excelRowNum, 1, excelRowNum, 2);
       titleCell.alignment = { horizontal: "center", vertical: "middle", wrapText: !!r._dateLabel };
-      if (r._dateLabel) {
-        ws.getRow(excelRowNum).height = 34;
-      }
     } else {
       added.outlineLevel = 1;
       if (r._rowType === "utTotal") {
@@ -2972,6 +2970,19 @@ async function downloadExcel() {
   }
   if (colIndexMap["이용자 유형"]) {
     ws.getColumn(colIndexMap["이용자 유형"]).width = pxToExcelWidth(170);
+  }
+
+  for (const rNum of tallTotalRowNums) {
+    const row = ws.getRow(rNum);
+    row.height = 34;
+    for (let cIdx = 1; cIdx <= columns.length; cIdx++) {
+      const cell = row.getCell(cIdx);
+      if (cIdx <= 2) {
+        cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+      } else {
+        cell.alignment = { ...(cell.alignment || {}), vertical: "middle" };
+      }
+    }
   }
 
   const includeRaw = document.getElementById("includeRawData")?.checked;

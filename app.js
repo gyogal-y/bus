@@ -3913,13 +3913,51 @@ document.addEventListener("DOMContentLoaded", () => {
   buildRegionAccordions(document.getElementById("regionTabCurr"), CURRENT_REGIONS);
   buildRegionAccordions(document.getElementById("regionTabPast"), PAST_REGIONS);
 
-  const handleMonthlyMonthSpin = () => {
-    let m = Number(monthlyMonthEl.value);
-    let y = Number(monthlyYearEl.value) || defaultMonthlyYear;
+  let lastValidMonthlyYear = defaultMonthlyYear;
+  let lastValidMonthlyMonth = defaultMonthlyMonth;
+  let lastValidAnnualYear = defaultAnnualYear;
+
+  const clampYearInput = (el, fallback) => {
+    const minY = Number(el.min || 2024);
+    const maxY = Number(el.max || 2030);
+    const raw = String(el.value || "").trim();
+    if (!raw) {
+      el.value = String(fallback);
+      return fallback;
+    }
+    const parsed = Math.trunc(Number(raw));
+    if (!Number.isFinite(parsed)) {
+      el.value = String(fallback);
+      return fallback;
+    }
+    const clamped = Math.min(maxY, Math.max(minY, parsed));
+    el.value = String(clamped);
+    return clamped;
+  };
+
+  const applyMonthlyMonthValue = (rawM, { allowEmpty = false } = {}) => {
+    const raw = String(rawM ?? "").trim();
+    if (raw === "") {
+      if (allowEmpty) return;
+      monthlyMonthEl.value = String(lastValidMonthlyMonth);
+      if (currentMode === "monthly") syncDivisorDaysDefault();
+      return;
+    }
+    let m = Math.trunc(Number(raw));
+    if (!Number.isFinite(m)) {
+      if (allowEmpty) return;
+      monthlyMonthEl.value = String(lastValidMonthlyMonth);
+      if (currentMode === "monthly") syncDivisorDaysDefault();
+      return;
+    }
+    let y = Number(monthlyYearEl.value);
+    if (!Number.isFinite(y) || String(monthlyYearEl.value || "").trim() === "") {
+      y = lastValidMonthlyYear;
+    }
     const minY = Number(monthlyYearEl.min || 2024);
     const maxY = Number(monthlyYearEl.max || 2030);
-    if (!Number.isFinite(m)) return;
-    if (m <= 0) {
+
+    if (m === 0) {
       if (y > minY) {
         y -= 1;
         m = 12;
@@ -3928,7 +3966,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       monthlyYearEl.value = String(y);
       monthlyMonthEl.value = String(m);
-    } else if (m >= 13) {
+    } else if (m === 13) {
       if (y < maxY) {
         y += 1;
         m = 1;
@@ -3937,18 +3975,73 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       monthlyYearEl.value = String(y);
       monthlyMonthEl.value = String(m);
+    } else if (m < 1 || m > 12) {
+      if (allowEmpty) return;
+      m = Math.min(12, Math.max(1, m));
+      monthlyMonthEl.value = String(m);
+    } else if (!allowEmpty) {
+      monthlyMonthEl.value = String(m);
     }
+
+    lastValidMonthlyYear = Math.min(maxY, Math.max(minY, Math.trunc(y)));
+    lastValidMonthlyMonth = m;
     if (currentMode === "monthly") syncDivisorDaysDefault();
   };
 
   annualYearEl.addEventListener("change", () => {
+    lastValidAnnualYear = clampYearInput(annualYearEl, lastValidAnnualYear);
+    if (currentMode === "annual") syncDivisorDaysDefault();
+  });
+  annualYearEl.addEventListener("blur", () => {
+    lastValidAnnualYear = clampYearInput(annualYearEl, lastValidAnnualYear);
     if (currentMode === "annual") syncDivisorDaysDefault();
   });
   monthlyYearEl.addEventListener("change", () => {
+    lastValidMonthlyYear = clampYearInput(monthlyYearEl, lastValidMonthlyYear);
     if (currentMode === "monthly") syncDivisorDaysDefault();
   });
-  monthlyMonthEl.addEventListener("input", handleMonthlyMonthSpin);
-  monthlyMonthEl.addEventListener("change", handleMonthlyMonthSpin);
+  monthlyYearEl.addEventListener("blur", () => {
+    lastValidMonthlyYear = clampYearInput(monthlyYearEl, lastValidMonthlyYear);
+    if (currentMode === "monthly") syncDivisorDaysDefault();
+  });
+  monthlyMonthEl.addEventListener("input", () => {
+    applyMonthlyMonthValue(monthlyMonthEl.value, { allowEmpty: true });
+  });
+  monthlyMonthEl.addEventListener("change", () => {
+    applyMonthlyMonthValue(monthlyMonthEl.value, { allowEmpty: false });
+  });
+  monthlyMonthEl.addEventListener("blur", () => {
+    applyMonthlyMonthValue(monthlyMonthEl.value, { allowEmpty: false });
+  });
+
+  document.querySelectorAll(".spin-step-btn[data-spin-target]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.spinTarget;
+      const delta = Number(btn.dataset.spinDelta || 0);
+      if (!delta) return;
+      if (targetId === "monthlyMonth") {
+        const raw = String(monthlyMonthEl.value || "").trim();
+        const cur = raw !== "" && Number.isFinite(Number(raw)) ? Math.trunc(Number(raw)) : lastValidMonthlyMonth;
+        applyMonthlyMonthValue(String(cur + delta), { allowEmpty: false });
+      } else if (targetId === "monthlyYear") {
+        const cur = clampYearInput(monthlyYearEl, lastValidMonthlyYear);
+        const minY = Number(monthlyYearEl.min || 2024);
+        const maxY = Number(monthlyYearEl.max || 2030);
+        const next = Math.min(maxY, Math.max(minY, cur + delta));
+        monthlyYearEl.value = String(next);
+        lastValidMonthlyYear = next;
+        if (currentMode === "monthly") syncDivisorDaysDefault();
+      } else if (targetId === "annualYear") {
+        const cur = clampYearInput(annualYearEl, lastValidAnnualYear);
+        const minY = Number(annualYearEl.min || 2024);
+        const maxY = Number(annualYearEl.max || 2030);
+        const next = Math.min(maxY, Math.max(minY, cur + delta));
+        annualYearEl.value = String(next);
+        lastValidAnnualYear = next;
+        if (currentMode === "annual") syncDivisorDaysDefault();
+      }
+    });
+  });
 
   const recalcDivisorDays = e => {
     const val = Number(e.target.value);
@@ -4248,11 +4341,22 @@ document.addEventListener("DOMContentLoaded", () => {
     let daysCount = 1;
 
     if (mode === "annual") {
-      year = Number(document.getElementById("annualYear").value);
+      const annualRaw = String(document.getElementById("annualYear").value || "").trim();
+      year = Number(annualRaw);
+      if (!annualRaw || !Number.isInteger(year) || year < 2000 || year > 2100) {
+        setStatus("조회할 연도를 올바르게 입력해주세요.", true);
+        return;
+      }
       divisorDays = Number(document.getElementById("divisorDays").value);
     } else if (mode === "monthly") {
-      year = Number(document.getElementById("monthlyYear").value);
-      month = Number(document.getElementById("monthlyMonth").value);
+      const yRaw = String(document.getElementById("monthlyYear").value || "").trim();
+      const mRaw = String(document.getElementById("monthlyMonth").value || "").trim();
+      year = Number(yRaw);
+      month = Number(mRaw);
+      if (!yRaw || !mRaw || !Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+        setStatus("조회할 연도와 월(1~12)을 올바르게 입력해주세요.", true);
+        return;
+      }
       divisorDays = Number(document.getElementById("divisorDays").value);
     } else {
       startStr = document.getElementById("startDate").value;

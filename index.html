@@ -275,6 +275,12 @@
       padding: 2px 4px;
     }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .exclude-day-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 12px;
+    }
     .spin-input-wrap {
       display: flex;
       align-items: center;
@@ -1203,6 +1209,21 @@
             </div>
           </div>
 
+          <div id="dailyExcludeOptions" class="exclude-day-row">
+            <label class="check-label">
+              <input type="checkbox" id="excludeWeekday" />
+              <span>평일 제외</span>
+            </label>
+            <label class="check-label">
+              <input type="checkbox" id="excludeSat" />
+              <span>토요일 제외</span>
+            </label>
+            <label class="check-label">
+              <input type="checkbox" id="excludeHoliday" />
+              <span>공휴일 제외</span>
+            </label>
+          </div>
+
           <div id="monthlyOptions" class="grid-2" style="display: none;">
             <div class="field">
               <span class="field-label">연도</span>
@@ -1244,41 +1265,31 @@
             <input type="checkbox" id="compareYoY" />
             <span>전년 동기간 비교</span>
           </label>
+
+          <div id="advDailyGroup" class="field" style="gap: 8px;">
+            <label class="check-label">
+              <input type="checkbox" id="includeNoData" />
+              <span>데이터 없는 날짜 포함</span>
+            </label>
+            <div class="field">
+              <span class="field-label">공휴일 추가</span>
+              <input type="text" id="extraHolidays" placeholder="예시: 20261101" autocomplete="off" />
+            </div>
+          </div>
+
+          <div id="advDaysGroup" class="field" style="display: none;">
+            <span class="field-label">기준 일수</span>
+            <input type="number" id="divisorDays" min="1" max="366" value="31" />
+          </div>
         </section>
 
-        <details class="adv-card" id="advDetails">
-          <summary>
-            <span class="adv-summary-left">
-              <span>고급 설정</span>
-              <span class="adv-badge" id="advBadge">0개 활성</span>
-            </span>
-            <span class="adv-chevron">▼</span>
-          </summary>
-          <div class="adv-body">
-            <div id="advDailyGroup" class="field" style="gap: 8px;">
-              <label class="check-label">
-                <input type="checkbox" id="includeNoData" />
-                <span>데이터 없는 날짜 포함</span>
-              </label>
-              <div class="field">
-                <span class="field-label">공휴일 추가</span>
-                <input type="text" id="extraHolidays" placeholder="예시: 20261101" autocomplete="off" />
-              </div>
-            </div>
-
-            <div id="advDaysGroup" class="field" style="display: none;">
-              <span class="field-label">기준 일수</span>
-              <input type="number" id="divisorDays" min="1" max="366" value="31" />
-            </div>
-
-            <div class="divider"></div>
-
-            <label class="check-label">
-              <input type="checkbox" id="missingDataSearch" />
-              <span>누락 데이터 탐색</span>
-            </label>
-          </div>
-        </details>
+        <section class="card">
+          <div class="card-title">고급 설정</div>
+          <label class="check-label">
+            <input type="checkbox" id="missingDataSearch" />
+            <span>누락 데이터 탐색</span>
+          </label>
+        </section>
       </div>
 
       <div class="sidebar-footer">

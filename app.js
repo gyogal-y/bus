@@ -1422,6 +1422,28 @@ function shiftYmdByDays(ymd, deltaDays) {
   return `${y}${m}${d}`;
 }
 
+function classifyDailyDateType(ymd, dow, extraSet) {
+  if ((extraSet && extraSet.has(ymd)) || KR_HOLIDAYS.has(ymd) || dow === 0) {
+    return "holiday";
+  }
+  if (dow === 6) return "sat";
+  return "weekday";
+}
+
+function filterDailyDates(dates, extraHolidays = [], excludeDays = null) {
+  if (!excludeDays || (!excludeDays.weekday && !excludeDays.sat && !excludeDays.holiday)) {
+    return dates;
+  }
+  const extraSet = new Set(extraHolidays || []);
+  return dates.filter(({ ymd, dow }) => {
+    const dt = classifyDailyDateType(ymd, dow, extraSet);
+    if (excludeDays.weekday && dt === "weekday") return false;
+    if (excludeDays.sat && dt === "sat") return false;
+    if (excludeDays.holiday && dt === "holiday") return false;
+    return true;
+  });
+}
+
 function applyDailyDayTypes(rawItems, dates, validDateSet, includeNoData, extraHolidays) {
   const extraSet = new Set(extraHolidays);
   const dayCounts = { all: dates.length, weekday: 0, mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, holiday: 0 };
@@ -1471,7 +1493,7 @@ async function fetchPeriodForRoutes({
   mode, serviceKey, routes, baseSggList, overridesMap, useAutoRegion = false,
   useMissingSearch = false, turbo = false, workers = 1,
   year, month, divisorDays,
-  startStr, endStr, includeNoData, extraHolidays,
+  startStr, endStr, includeNoData, extraHolidays, excludeDays = null,
   onStep, cacheOnly = false, signal = null,
 }) {
   const routeDataMap = new Map();
@@ -1524,7 +1546,7 @@ async function fetchPeriodForRoutes({
   }
 
   // daily
-  const dates = generateDates(startStr, endStr);
+  const dates = filterDailyDates(generateDates(startStr, endStr), extraHolidays, excludeDays);
   const buckets = new Map();
   const tasks = [];
 
@@ -3693,6 +3715,13 @@ async function restoreFromHistory(entry) {
     document.getElementById("endDate").value = entry.endStr;
     document.getElementById("includeNoData").checked = !!entry.includeNoData;
     document.getElementById("extraHolidays").value = (entry.extraHolidays || []).join(" ");
+    const ex = entry.excludeDays || {};
+    const exW = document.getElementById("excludeWeekday");
+    const exS = document.getElementById("excludeSat");
+    const exH = document.getElementById("excludeHoliday");
+    if (exW) exW.checked = !!ex.weekday;
+    if (exS) exS.checked = !!ex.sat;
+    if (exH) exH.checked = !!ex.holiday;
   }
   updateAdvBadge();
 
@@ -3711,6 +3740,7 @@ async function restoreFromHistory(entry) {
     endStr: entry.endStr,
     includeNoData: entry.includeNoData,
     extraHolidays: entry.extraHolidays || [],
+    excludeDays: entry.excludeDays || null,
     cacheOnly: true,
   });
 
@@ -3728,6 +3758,7 @@ async function restoreFromHistory(entry) {
       useMissingSearch: !!entry.missingDataSearch,
       includeNoData: entry.includeNoData,
       extraHolidays: entry.extraHolidays || [],
+      excludeDays: entry.excludeDays || null,
       cacheOnly: true,
     });
     prevRouteMap = prevRes.routeDataMap;
@@ -3816,6 +3847,8 @@ function updateModeVisibility() {
   document.getElementById("annualOptions").style.display = mode === "annual" ? "flex" : "none";
   document.getElementById("monthlyOptions").style.display = mode === "monthly" ? "grid" : "none";
   document.getElementById("dailyOptions").style.display = mode === "daily" ? "grid" : "none";
+  const dailyExEl = document.getElementById("dailyExcludeOptions");
+  if (dailyExEl) dailyExEl.style.display = mode === "daily" ? "flex" : "none";
 
   const advDaily = document.getElementById("advDailyGroup");
   const advDays = document.getElementById("advDaysGroup");
@@ -4077,6 +4110,7 @@ document.addEventListener("DOMContentLoaded", () => {
       updateModeVisibility();
     });
   });
+  currentMode = "daily";
   updateModeVisibility();
 
   document.getElementById("clearRoutesBtn").addEventListener("click", () => {
@@ -4338,13 +4372,15 @@ document.addEventListener("DOMContentLoaded", () => {
     let endStr = "";
     let includeNoData = false;
     let extraHolidays = [];
+    let excludeDays = null;
     let daysCount = 1;
+    let prevDaysCount = 1;
 
     if (mode === "annual") {
       const annualRaw = String(document.getElementById("annualYear").value || "").trim();
       year = Number(annualRaw);
       if (!annualRaw || !Number.isInteger(year) || year < 2000 || year > 2100) {
-        setStatus("조회할 연도를 올바르게 입력해주세요.", true);
+        showError("조회할 연도를 올바르게 입력해주세요.");
         return;
       }
       divisorDays = Number(document.getElementById("divisorDays").value);
@@ -4354,18 +4390,32 @@ document.addEventListener("DOMContentLoaded", () => {
       year = Number(yRaw);
       month = Number(mRaw);
       if (!yRaw || !mRaw || !Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
-        setStatus("조회할 연도와 월(1~12)을 올바르게 입력해주세요.", true);
+        showError("조회할 연도와 월(1~12)을 올바르게 입력해주세요.");
         return;
       }
       divisorDays = Number(document.getElementById("divisorDays").value);
     } else {
       startStr = document.getElementById("startDate").value;
       endStr = document.getElementById("endDate").value;
-      const dates = generateDates(startStr, endStr);
-      if (!startStr || !endStr || dates.length === 0) return;
-      daysCount = dates.length;
+      const rawDates = generateDates(startStr, endStr);
+      if (!startStr || !endStr || rawDates.length === 0) return;
       includeNoData = document.getElementById("includeNoData").checked;
       extraHolidays = parseCodes(document.getElementById("extraHolidays").value);
+      excludeDays = {
+        weekday: !!document.getElementById("excludeWeekday")?.checked,
+        sat: !!document.getElementById("excludeSat")?.checked,
+        holiday: !!document.getElementById("excludeHoliday")?.checked,
+      };
+      const filteredDates = filterDailyDates(rawDates, extraHolidays, excludeDays);
+      if (filteredDates.length === 0) {
+        showError("제외 조건을 적용한 결과 조회할 날짜가 없습니다. 기간 또는 제외 옵션을 확인해주세요.");
+        return;
+      }
+      daysCount = filteredDates.length;
+      if (compareYoY) {
+        const prevArgsPreview = buildPrevPeriodArgs({ mode, startStr, endStr });
+        prevDaysCount = filterDailyDates(generateDates(prevArgsPreview.startStr, prevArgsPreview.endStr), extraHolidays, excludeDays).length;
+      }
     }
 
     isRunning = true;
@@ -4377,7 +4427,9 @@ document.addEventListener("DOMContentLoaded", () => {
     setSidebarDisabled(true);
 
     resetTurboPacing();
-    const totalSteps = totalSggPerDay * daysCount * (compareYoY ? 2 : 1);
+    const totalSteps = mode === "daily"
+      ? totalSggPerDay * (daysCount + (compareYoY ? prevDaysCount : 0))
+      : totalSggPerDay * daysCount * (compareYoY ? 2 : 1);
     let completedSteps = 0;
     const onStep = (delta = 1) => {
       completedSteps = Math.min(totalSteps, completedSteps + delta);
@@ -4389,7 +4441,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const curRes = await fetchPeriodForRoutes({
         mode, serviceKey, routes: routesToQuery, baseSggList, overridesMap: overridesSnapshot,
         useAutoRegion, useMissingSearch, turbo: useTurbo, workers: workerCount,
-        year, month, divisorDays, startStr, endStr, includeNoData, extraHolidays,
+        year, month, divisorDays, startStr, endStr, includeNoData, extraHolidays, excludeDays,
         onStep, signal: querySignal,
       });
 
@@ -4410,6 +4462,7 @@ document.addEventListener("DOMContentLoaded", () => {
           workers: workerCount,
           includeNoData,
           extraHolidays,
+          excludeDays,
           onStep,
           signal: querySignal,
         });
@@ -4454,6 +4507,7 @@ document.addEventListener("DOMContentLoaded", () => {
           endStr,
           includeNoData,
           extraHolidays,
+          excludeDays,
         });
       }
 
